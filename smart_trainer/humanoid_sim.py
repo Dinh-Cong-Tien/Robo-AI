@@ -182,7 +182,7 @@ CUTE_MATERIALS = [
 CUTE_HEAD = (
     '<geom type="ellipsoid" size="0.118 0.128 0.112" pos="0.005 0 0.105" material="shell" class="visual"/>'
     # mặt kính: elip đồng tâm với vỏ, nhô ra phía trước -> viền mặt là một hình bầu dục gọn
-    '<geom type="ellipsoid" size="0.138 0.106 0.086" pos="0.005 0 0.1" material="visor" class="visual"/>'
+    '<geom type="ellipsoid" size="0.125 0.106 0.086" pos="0.02 0 0.1" material="visor" class="visual"/>'
     '<geom name="eye_l" type="ellipsoid" size="0.01 0.022 0.03" pos="0.13 0.038 0.108" material="eye" class="visual"/>'
     '<geom name="eye_r" type="ellipsoid" size="0.01 0.022 0.03" pos="0.13 -0.038 0.108" material="eye" class="visual"/>'
     '<geom name="eyehi_l" type="sphere" size="0.007" pos="0.138 0.046 0.12" material="eye_hi" class="visual"/>'
@@ -271,6 +271,22 @@ def _rot_error(cur, want):
         k = int(np.argmax(np.diag(B)))
         axis = B[:, k] / math.sqrt(max(B[k, k], 1e-9))
     return axis * angle
+
+
+# các điểm trên thân dùng để đặt robot lên sàn khi nằm / quỳ / ngồi bệt: (thân, bán kính)
+GROUND_PTS = [("pelvis", 0.09), ("torso_link", 0.11), ("head", -0.02), ("left_knee_link", 0.05),
+              ("right_knee_link", 0.05), ("left_elbow_link", 0.04), ("right_elbow_link", 0.04),
+              ("left_hand", 0.03), ("right_hand", 0.03), ("left_shoulder_roll_link", 0.06),
+              ("right_shoulder_roll_link", 0.06), ("left_hip_yaw_link", 0.06), ("right_hip_yaw_link", 0.06)]
+
+
+def _quat_rpy(roll, pitch, yaw):
+    """Quaternion (w, x, y, z) từ góc xoay quanh x (nghiêng), y (ngả trước/sau), z (xoay)."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return np.array([cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy,
+                     cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy])
 
 
 def _smooth(x):
@@ -441,6 +457,133 @@ def _cross_arms(t, s):
             "joints": {"neck_pitch": -0.1, "neck_roll": -0.12}}
 
 
+# ---- động tác toàn thân (ra lệnh bằng giọng nói: "ngồi xuống", "dang tay", "nhảy lên", "đi bộ"...) ----
+ARMS_DOWN = {"left": ((0.02, 0.12, -1), (0.05, 0.04, -1), ((0.05, 0.04, -1), (0, -1, 0)), OPEN),
+             "right": ((0.02, -0.12, -1), (0.05, -0.04, -1), ((0.05, -0.04, -1), (0, 1, 0)), OPEN)}
+ARMS_OUT = {"left": ((0.05, 1, -0.25), (0.05, 1, -0.1), ((0.05, 1, -0.1), (0, 0, -1)), OPEN),
+            "right": ((0.05, -1, -0.25), (0.05, -1, -0.1), ((0.05, -1, -0.1), (0, 0, -1)), OPEN)}
+
+
+def _legs(side, hip, knee, ankle, roll=0.0):
+    return {f"{side}_hip_pitch_joint": hip, f"{side}_knee_joint": knee, f"{side}_ankle_pitch_joint": ankle,
+            f"{side}_hip_roll_joint": roll}
+
+
+def _hold(t, dur, down=0.7):
+    """0 -> 1 (xuống) -> giữ -> 0 (về): dùng cho động tác làm một lần rồi trở lại."""
+    if t < down:
+        return _smooth(t / down)
+    if t < dur - down:
+        return 1.0
+    return _smooth(max(0.0, (dur - t) / down))
+
+
+def _squat(t, s):
+    b = _hold(t, 3.4, 0.9)
+    j = {"waist_pitch_joint": 0.3 * b, "neck_pitch": -0.1 * b}
+    j.update(_legs("left", -1.35 * b, 2.1 * b, -0.75 * b, 0.12 * b))
+    j.update(_legs("right", -1.35 * b, 2.1 * b, -0.75 * b, -0.12 * b))
+    return {"arms": {"left": ((0.95, 0.25, 0.05), (1, 0.05, 0.05), ((1, 0.05, 0.05), (0, 0, -1)), OPEN),
+                     "right": ((0.95, -0.25, 0.05), (1, -0.05, 0.05), ((1, -0.05, 0.05), (0, 0, -1)), OPEN)},
+            "joints": j}
+
+
+def _attention(t, s):
+    j = {"neck_pitch": -0.05, "waist_pitch_joint": 0.0, "waist_roll_joint": 0.0, "waist_yaw_joint": 0.0}
+    j.update(_legs("left", 0, 0, 0))
+    j.update(_legs("right", 0, 0, 0))
+    return {"arms": ARMS_DOWN, "joints": j}
+
+
+def _t_pose(t, s):
+    return {"arms": {"left": ((0, 1, 0.05), (0, 1, 0.05), ((0, 1, 0.05), (0, 0, -1)), OPEN),
+                     "right": ((0, -1, 0.05), (0, -1, 0.05), ((0, -1, 0.05), (0, 0, -1)), OPEN)},
+            "joints": {"neck_pitch": -0.05}}
+
+
+def _arms_forward(t, s):
+    return {"arms": {"left": ((1, 0.15, 0), (1, 0, 0), ((1, 0, 0), (0, 0, -1)), OPEN),
+                     "right": ((1, -0.15, 0), (1, 0, 0), ((1, 0, 0), (0, 0, -1)), OPEN)}}
+
+
+def _hug(t, s):
+    k = 0.15 * math.sin(2 * math.pi * 0.8 * t)
+    return {"arms": {"left": ((0.8, 0.5, -0.1), (0.55, -0.8 - k, 0.05), None, OPEN),
+                     "right": ((0.8, -0.5, -0.1), (0.55, 0.8 + k, 0.05), None, OPEN)},
+            "joints": {"neck_roll": 0.15, "neck_pitch": 0.1}}
+
+
+def _turn(t, s):
+    b = _hold(t, 3.0, 0.8)
+    return {"joints": {"waist_yaw_joint": s * 1.0 * b, "neck_yaw": s * 0.5 * b}}
+
+
+def _side_bend(t, s):
+    b = _hold(t, 3.0, 0.8)
+    return {"arms": {"other": ((0.05, -s * 0.3, 1), (0.05, s * 0.75, 0.6), None, OPEN),
+                     "main": ((0.05, s * 0.2, -1), (0.05, s * 0.1, -1), None, OPEN)},
+            "joints": {"waist_roll_joint": -s * 0.45 * b, "neck_roll": -s * 0.2 * b}}
+
+
+def _walk(t, s):
+    ph = 2 * math.pi * 1.1 * t
+    up_l, up_r = max(0.0, math.sin(ph)), max(0.0, -math.sin(ph))
+    a = 0.45 * math.sin(ph)
+    j = {}
+    j.update(_legs("left", -0.8 * up_l, 1.4 * up_l, -0.55 * up_l))
+    j.update(_legs("right", -0.8 * up_r, 1.4 * up_r, -0.55 * up_r))
+    return {"arms": {"left": ((-a, 0.15, -1), (0.3 - a, 0.05, -1), None, FIST),     # tay vung ngược chân
+                     "right": ((a, -0.15, -1), (0.3 + a, -0.05, -1), None, FIST)},
+            "joints": j}
+
+
+def _jump(t, s):
+    if t < 0.6:                                   # nhún xuống lấy đà
+        c, lift = _smooth(t / 0.6), 0.0
+    elif t < 1.1:                                 # bật lên
+        c, lift = 0.0, 0.2 * math.sin(math.pi * (t - 0.6) / 0.5)
+    elif t < 1.5:                                 # tiếp đất, nhún nhẹ
+        c, lift = 0.6 * math.sin(math.pi * (t - 1.1) / 0.4), 0.0
+    else:
+        c, lift = 0.0, 0.0
+    air = lift > 0.01
+    j = {"waist_pitch_joint": 0.25 * c}
+    j.update(_legs("left", -0.9 * c, 1.5 * c, -0.6 * c))
+    j.update(_legs("right", -0.9 * c, 1.5 * c, -0.6 * c))
+    arms = ({"left": ((0.15, 0.6, 0.8), (0.1, 0.3, 1), None, OPEN), "right": ((0.15, -0.6, 0.8), (0.1, -0.3, 1), None, OPEN)}
+            if air else {"left": ((-0.4, 0.2, -1), (-0.2, 0.05, -1), None, OPEN),
+                         "right": ((-0.4, -0.2, -1), (-0.2, -0.05, -1), None, OPEN)})
+    return {"arms": arms, "joints": j, "lift": lift}
+
+
+def _kick(t, s):
+    side = "left" if s > 0 else "right"
+    k = _hold(t, 2.4, 0.5)
+    k *= 0.75 + 0.25 * math.sin(2 * math.pi * 1.5 * t)
+    j = _legs(side, -1.25 * k, 0.25 * k, 0.2 * k)
+    j["waist_pitch_joint"] = -0.1 * k
+    return {"arms": ARMS_OUT, "joints": j}
+
+
+def _knee_up(t, s):
+    side = "left" if s > 0 else "right"
+    k = _hold(t, 3.0, 0.6)
+    j = _legs(side, -1.5 * k, 1.9 * k, -0.3 * k)
+    return {"arms": ARMS_OUT, "joints": j}
+
+
+def _stretch(t, s):
+    b = _hold(t, 3.0, 0.8)
+    return {"arms": {"left": ((0.05, 0.25, 1), (0.05, 0.1, 1), ((0.05, 0.1, 1), (-1, 0, 0)), OPEN),
+                     "right": ((0.05, -0.25, 1), (0.05, -0.1, 1), ((0.05, -0.1, 1), (-1, 0, 0)), OPEN)},
+            "joints": {"waist_pitch_joint": -0.15 * b, "neck_pitch": -0.35 * b}}
+
+
+def _point_side(t, s):
+    return {"arms": {"main": ((0.1, s, 0.1), (0.1, s, 0.1), ((0.1, s, 0.1), (0, 0, -1)), _curls(index=0.0))},
+            "joints": {"neck_yaw": s * 0.6}}
+
+
 # tên động tác -> (thời lượng giây, hàm tạo tư thế theo thời gian t và bên tay s)
 ANIMS = {
     "wave": (2.8, _wave), "thumbs_up": (2.4, _thumb(True)), "thumbs_down": (2.4, _thumb(False)),
@@ -451,6 +594,10 @@ ANIMS = {
     "bow": (2.8, _bow), "namaste": (3.0, _namaste),
     "clap": (2.6, _clap), "heart": (2.8, _heart), "think": (2.8, _think), "shrug": (2.4, _shrug),
     "peekaboo": (3.0, _peekaboo), "hands_on_head": (2.6, _hands_on_head), "cross_arms": (2.6, _cross_arms),
+    "squat": (3.4, _squat), "attention": (1.8, _attention), "t_pose": (2.8, _t_pose),
+    "arms_forward": (2.6, _arms_forward), "hug": (3.0, _hug), "turn": (3.0, _turn), "side_bend": (3.0, _side_bend),
+    "walk": (4.5, _walk), "jump": (2.2, _jump), "kick": (2.4, _kick), "knee_up": (3.0, _knee_up),
+    "stretch": (3.0, _stretch), "point_side": (2.4, _point_side),
 }
 
 
@@ -768,6 +915,14 @@ class HumanoidSim:
             return                                      # đang làm đúng động tác này rồi thì làm tiếp
         self.anim = {"name": name, "side": side, "t0": self._t, "dur": ANIMS[name][0], "prev": None}
 
+    def play_steps(self, steps, label="custom"):
+        """Chuỗi tư thế bất kỳ do pose_composer ghép từ câu nói: steps = [(thời lượng, hàm t -> spec)].
+        Các bước nối tiếp nhau và chuyển mượt (0.45 s) sang bước sau, không quay về tư thế người dùng giữa chừng."""
+        if not steps:
+            return
+        self.anim = {"name": label, "side": "right", "t0": self._t, "dur": sum(d for d, _ in steps),
+                     "steps": steps, "prev": None, "prevs": {}, "full": True}
+
     def _arm_ids(self, side):
         limb = next(lb for lb in LIMBS if lb[0] == f"{side}_arm")
         names = limb[1] + [f"{side}_wrist_{w}_joint" for w in ("roll", "pitch", "yaw")]
@@ -817,27 +972,134 @@ class HumanoidSim:
         env = _smooth(min(t / 0.35, 1.0)) * _smooth(min((dur - t) / 0.35, 1.0))
         if a.get("echo"):
             return self._echo_target(a, t), env
-        spec = ANIMS[a["name"]][1](t, 1 if a["side"] == "left" else -1)
+        if "steps" not in a:
+            spec = ANIMS[a["name"]][1](t, 1 if a["side"] == "left" else -1)
+            tgt, self._extra = self._spec_target(spec, a["side"], a)
+            return tgt, env
+        # chuỗi tư thế: tìm bước hiện tại, gần cuối bước thì hoà dần sang bước kế tiếp
+        steps, t0 = a["steps"], 0.0
+        for i, (d, fn) in enumerate(steps):
+            if t < t0 + d or i == len(steps) - 1:
+                break
+            t0 += d
+        tl = t - t0
+        holder = a["prevs"].setdefault(i, {"prev": None})
+        tgt, extra = self._spec_target(fn(tl), "right", holder)
+        blend = 0.45
+        if i + 1 < len(steps) and tl > d - blend:
+            w = _smooth((tl - (d - blend)) / blend)
+            nh = a["prevs"].setdefault(i + 1, {"prev": None})
+            tgt2, extra2 = self._spec_target(steps[i + 1][1](0.0), "right", nh)
+            tgt = tgt + w * (tgt2 - tgt)
+            extra = {k: (1 - w) * np.asarray(extra.get(k, 0.0)) + w * np.asarray(extra2.get(k, 0.0))
+                     for k in set(extra) | set(extra2)}
+        self._extra = extra
+        return tgt, env
+
+    # điểm chạm trên cơ thể robot: (thân, toạ độ trong hệ của thân đó, hướng ngón tay, hướng lòng bàn tay)
+    # s = +1 tay trái / -1 tay phải; toạ độ hệ robot: x ra trước, y sang trái, z lên trên
+    TOUCH = {
+        "head":      ("head", (0.0, 0.0, 0.2), (0.0, -1, 0.15), (0, 0, -1)),
+        "back_head": ("head", (-0.12, 0.0, 0.13), (0.0, -1, 0.0), (1, 0, 0)),
+        "forehead":  ("head", (0.11, 0.0, 0.17), (0.0, -1, 0.0), (-1, 0, 0)),
+        "face":      ("head", (0.15, 0.0, 0.1), (0.0, -0.35, 1), (-1, 0, 0)),
+        "eyes":      ("head", (0.15, 0.0, 0.11), (0.0, -1, 0.2), (-1, 0, 0)),
+        "mouth":     ("head", (0.14, 0.0, 0.05), (0.0, -1, 0.1), (-1, 0, 0)),
+        "chin":      ("head", (0.12, 0.0, 0.0), (0.0, -0.4, 1), (-1, 0, 0)),
+        "cheek":     ("head", (0.07, 0.11, 0.07), (0.0, 0.0, 1), (0, -1, 0)),
+        "ear":       ("head", (0.0, 0.135, 0.11), (0.0, 0.0, 1), (0, -1, 0)),
+        "neck":      ("torso_link", (0.07, 0.0, 0.3), (0.0, -1, 0.0), (-1, 0, 0)),
+        "chest":     ("torso_link", (0.13, 0.0, 0.2), (0.0, -1, 0.2), (-1, 0, 0)),
+        "belly":     ("torso_link", (0.13, 0.0, 0.05), (0.0, -1, 0.0), (-1, 0, 0)),
+        "hip":       ("pelvis", (0.0, 0.15, 0.04), (0.2, -0.3, -1), (0, -1, 0)),
+        "waist":     ("torso_link", (0.0, 0.12, 0.02), (0.6, -0.3, -1), (0, -1, 0)),
+        "back":      ("torso_link", (-0.13, 0.0, 0.1), (0.0, -1, 0.0), (1, 0, 0)),
+        "bottom":    ("pelvis", (-0.13, 0.07, -0.06), (0.0, -0.3, -1), (1, 0, 0)),
+        "shoulder":  ("other_shoulder", (0.05, 0.0, 0.05), (-0.2, 0.0, -1), (0, 0, -1)),
+        "thigh":     ("knee", (0.06, 0.0, 0.2), (0.3, 0.0, -1), (-1, 0, 0)),
+        "knee":      ("knee", (0.09, 0.0, 0.0), (0.3, 0.0, -1), (-1, 0, 0)),
+        "foot":      ("ankle", (0.12, 0.0, 0.03), (1, 0.0, -0.3), (0, 0, -1)),
+        "floor":     ("ankle", (0.25, 0.0, -0.02), (0.5, 0.0, -1), (0, 0, -1)),
+    }
+
+    def _touch_dirs(self, d, side, where, hint, mirror_y, extra_off=(0.0, 0.0, 0.0)):
+        """Hướng cánh tay + cẳng tay để lòng bàn tay chạm điểm `where` (giải tay 2 đoạn bằng hình học)."""
+        s = 1 if side == "left" else -1
+        body, off, fing, palm = self.TOUCH[where]
+        ms = s * mirror_y                                   # bên của điểm chạm (tai trái / tai phải...)
+        other = "right" if side == "left" else "left"
+        if body == "other_shoulder":
+            bname = f"{other}_shoulder_roll_link"
+        elif body == "knee":
+            bname = f"{side}_knee_link"
+        elif body == "ankle":
+            bname = f"{side}_ankle_roll_link"
+        else:
+            bname = body
+        bid = self.body(bname)
+        R = d.xmat[bid].reshape(3, 3)
+        o = np.array(off, float) * (1, ms, 1) + np.array(extra_off, float)
+        P = d.xpos[bid] + R @ o
+        fr = R @ (np.array(fing, float) * (1, ms if fing[1] else 1, 1))
+        if body in ("head", "torso_link") and abs(fing[1]) > 0.5:
+            fr = R @ (np.array(fing, float) * (1, s, 1))           # ngón tay hướng vào giữa người
+        pr = R @ np.array(palm, float) * (1, 1, 1)
+        if where in ("ear", "cheek", "hip", "waist"):
+            pr = R @ (np.array(palm, float) * (1, ms, 1))
+        fr = _unit(fr)
+        W = P - 0.11 * fr                                   # cổ tay lùi lại ~ nửa bàn tay
+        S = d.xpos[self.body(f"{side}_shoulder_roll_link")]
+        l1, l2 = self.lengths[f"{side}_arm"]
+        v = W - S
+        dist = float(np.clip(np.linalg.norm(v), abs(l1 - l2) + 1e-3, l1 + l2 - 1e-3))
+        n = _unit(v)
+        a = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist)
+        h = math.sqrt(max(l1 * l1 - a * a, 0.0))
+        hv = np.array(hint, float) * (1, s, 1)
+        hv = hv - hv.dot(n) * n
+        hv = _unit(hv) if np.linalg.norm(hv) > 1e-6 else _unit(np.cross(n, (0, 0, 1)))
+        E = S + a * n + h * hv
+        return E - S, (S + n * dist) - E, (fr, pr)
+
+    def _spec_target(self, spec, side0, holder):
+        """spec (tay/khớp/thân) -> vector khớp đích; trả thêm các giá trị cho cả thân (xoay, nhấc, dời)."""
         tgt = self.goal.copy()
-        prev = a["prev"]
-        for arm_side, (upper, fore, hand, curls) in spec.get("arms", {}).items():
-            side = a["side"] if arm_side == "main" else ("right" if a["side"] == "left" else "left") \
+        prev = holder["prev"]
+        for n, v in spec.get("joints", {}).items():         # khớp thân/chân/cổ trước -> vị trí vai đúng khi cúi
+            self._set(tgt, n, v)
+        arms = spec.get("arms", {})
+        d = None
+        for arm_side, arm in arms.items():
+            side = side0 if arm_side == "main" else ("right" if side0 == "left" else "left") \
                 if arm_side == "other" else arm_side
             limb = next(lb for lb in LIMBS if lb[0] == f"{side}_arm")
             i0, i1, i2 = limb[5]
-            u, f = np.array(upper, float), np.array(fore, float)
+            if arm[0] == "touch":
+                _, where, hint, curls, mirror, eoff = arm
+                if d is None:
+                    d = self.dik
+                    d.qpos[:] = tgt
+                    mujoco.mj_kinematics(self.m, d)
+                u, f, (fr, pr) = self._touch_dirs(d, side, where, hint, mirror, eoff)
+                rot = _hand_frame(fr, pr, s=1 if side == "left" else -1)
+            else:
+                upper, fore, hand, curls = arm
+                u, f = np.array(upper, float), np.array(fore, float)
+                rot = _hand_frame(*hand, 1 if side == "left" else -1) if hand else None
             P = {i0: np.zeros(3), i1: u, i2: u + f}
-            rot = _hand_frame(*hand, 1 if side == "left" else -1) if hand else None
             if prev is not None:                         # khởi đầu từ nghiệm khung trước -> nhanh, không giật
                 for j in limb[1] + [f"{side}_wrist_{w}_joint" for w in ("roll", "pitch", "yaw")]:
                     tgt[self.jq[j]] = prev[self.jq[j]]
             self._limb_ik(tgt, limb, P, iters=6 if prev is not None else 10, rot_robot=rot, warm=prev is not None)
             for k, v in self._finger_targets(side, curls).items():
                 tgt[k] = v
-        a["prev"] = tgt.copy()
+            d = None
+        holder["prev"] = tgt.copy()
         for n, v in spec.get("joints", {}).items():
             self._set(tgt, n, v)
-        return tgt, env
+        extra = {"lift": spec.get("lift", 0.0), "root": np.array(spec.get("root", (0.0, 0.0, 0.0)), float),
+                 "move": np.array(spec.get("move", (0.0, 0.0)), float), "ground": float(spec.get("ground", 0.0))}
+        return tgt, extra
 
     def idle(self):
         self.status = "idle"
@@ -852,13 +1114,21 @@ class HumanoidSim:
         q = self.d.qpos
         a = min(1.0, dt * 12.0)                        # làm mượt chuyển động
         goal = self.goal
+        self._extra, extra, env = {}, {}, 0.0
         if self.anim:
             tgt, env = self._anim_target()
             if tgt is not None:
                 goal = self.goal + env * (tgt - self.goal)
+                extra = self._extra
         q[7:] += a * (goal[7:] - q[7:])
-        q[3:7] = self.rest[3:7]
-        q[0:2] = 0.0
+        roll, pitch, yaw = env * np.asarray(extra.get("root", (0.0, 0.0, 0.0)), float)
+        if roll or pitch or yaw:                        # nằm / quỳ rạp / xoay vòng: xoay cả thân robot
+            q[3:7] = _quat_rpy(roll, pitch, yaw)
+        else:
+            q[3:7] = self.rest[3:7]
+        q[0:2] = env * np.asarray(extra.get("move", (0.0, 0.0)), float)
+        lift = env * float(extra.get("lift", 0.0))
+        ground_all = env * float(extra.get("ground", 0.0)) > 0.5 or abs(roll) + abs(pitch) > 0.05
         if self.talking and not self.anim:              # đang nói: đầu gật gù nhẹ như khi trò chuyện
             q[self.jq["neck_pitch"]] += 0.06 * math.sin(self._t * 7.0) * min(1.0, dt * 12)
             q[self.jq["neck_roll"]] += 0.03 * math.sin(self._t * 3.1) * min(1.0, dt * 12)
@@ -867,8 +1137,10 @@ class HumanoidSim:
         self._face_anim()
         mujoco.mj_kinematics(self.m, self.d)
         # giữ bàn chân chạm đất (khi ngồi xổm thì hạ người xuống)
-        low = min(self.d.xpos[f][2] for f in self.feet)
-        q[2] += self.foot_z - low
+        low = min(self.d.xpos[f][2] for f in self.feet) - self.foot_z
+        if ground_all:                                  # nằm, quỳ, ngồi bệt: điểm thấp nhất của cả thân chạm sàn
+            low = min([low] + [self.d.xpos[self.body(b)][2] - r for b, r in GROUND_PTS])
+        q[2] += -low + lift
         mujoco.mj_kinematics(self.m, self.d)
         self._auto_camera(dt)
 
@@ -890,7 +1162,7 @@ class HumanoidSim:
 
     def _auto_camera(self, dt):
         legs = "left_leg" in self.tracked or "right_leg" in self.tracked
-        full = legs or self.status == "idle"
+        full = legs or self.status == "idle" or bool(self.anim and self.anim.get("full"))
         dist, z = (2.9, 0.82) if full else (1.9, 1.02)
         k = min(1.0, dt * 2.0)
         self.cam.distance += k * (dist - self.cam.distance)

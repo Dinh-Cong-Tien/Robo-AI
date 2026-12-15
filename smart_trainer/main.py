@@ -31,7 +31,7 @@ import cv2
 import assistant
 import smalltalk
 from chatbot import ChatBot
-from commands import SIDED_ACTIONS, ALWAYS_COMMAND, is_question, parse
+from commands import ALWAYS_COMMAND, is_question, parse
 from i18n import LANGS, get_lang, set_lang, t
 from pose_detector import L_SHOULDER, L_WRIST, NOSE, R_SHOULDER, R_WRIST, PoseDetector, draw_skeleton
 from gestures import GESTURES, GestureDetector, GestureMonitor, draw_hands
@@ -90,7 +90,6 @@ class App:
         self.camera_dark = False
         self._last_unknown = 0.0
         self._react_label = ""
-        self._act_queue = collections.deque()       # động tác bạn ra lệnh bằng giọng nói, làm lần lượt
         # Mặc định: BẮT CHƯỚC 100% (robot chỉ làm đúng y như bạn, không thêm động tác nào).
         # Chế độ Phản hồi (phím B / nói "chế độ phản hồi"): robot đáp lại cử chỉ bằng động tác riêng.
         self.react_mode = False
@@ -335,6 +334,9 @@ class App:
         if cmd == "action":
             self.do_actions(arg)
             return
+        if cmd == "action_ai":
+            self.do_action_ai(arg)
+            return
         if cmd in ("mode_mimic", "mode_react"):
             self.set_react_mode(cmd == "mode_react", voice=True)
             return
@@ -408,34 +410,35 @@ class App:
             self.sim.anim = None                  # dừng ngay động tác đang làm, quay lại bắt chước
         self.say(t("mode_react_on" if on else "mode_mimic_on"), "priority", voice=voice)
 
-    def do_actions(self, acts):
-        """Lệnh động tác bằng giọng nói ("vẫy tay trái", "vẫy tay rồi cúi chào", "nhảy đi"):
-        robot làm ngay (ở cả 2 chế độ, vì chính bạn yêu cầu) và Bin đáp lại bằng giọng nói."""
-        labels = [a[1] for a in acts if a[0] == "_label"]
-        moves = [a for a in acts if a[0] != "_label"]
-        if not moves:
-            return
-        self._act_queue.clear()
-        self._act_queue.extend(moves)
-        self.sim.anim = None                         # bỏ động tác cũ đang làm dở, làm ngay lệnh mới
-        self._next_action()
-        if labels:
-            names = [t("act_" + labels[0])]
-        else:
-            names = []
-            for name, side in moves:
-                label = t("act_" + name)
-                if side and name in SIDED_ACTIONS:      # chỉ nhắc tay nào khi chính bạn có nói
-                    label += " " + t(("act_side_" if label.endswith("tay") else "act_hand_") + side)
-                names.append(label)
-        what = names[0] if len(names) == 1 else t("act_then").join(names)
-        self.say(random.choice(t("act_reply").split("|")).format(a=what), "priority", voice=True)
+    def do_actions(self, plan, quiet=False):
+        """Lệnh động tác bằng giọng nói (bất kỳ câu nào pose_composer hiểu được: "giơ tay trái lên cao",
+        "nằm xuống", "giả làm con gà", "vẫy tay rồi cúi chào"...): robot làm ngay ở cả 2 chế độ
+        (vì chính bạn yêu cầu) và Bin đáp lại bằng giọng nói."""
+        self.sim.play_steps(plan.steps, plan.label)        # thay động tác cũ đang làm dở bằng lệnh mới
+        self._react_label = plan.label
+        if not quiet:
+            what = plan.label or t("act_this")
+            self.say(random.choice(t("act_reply").split("|")).format(a=what), "priority", voice=True)
 
-    def _next_action(self):
-        if self._act_queue and self.sim.anim is None:
-            name, side = self._act_queue.popleft()
-            self.sim.play(name, side or "right")
-            self._react_label = t("act_" + name)
+    def do_action_ai(self, text):
+        """Động tác lạ: nhờ AI trên máy đổi thành các lệnh đơn giản, rồi robot làm theo."""
+        import pose_composer
+        if not self.bot.available:
+            self.say(t("act_unknown"), "priority", voice=True)
+            return
+        self.say(t("act_trying"), "priority", voice=True)
+
+        def run():
+            out, err = self.bot.complete(pose_composer.llm_messages(text))
+            plan = pose_composer.parse(out) if out and "KHÔNG" not in out.upper() else None
+            print(f"[AI động tác] {text!r} -> {out!r}")
+            if plan:
+                plan.label = pose_composer._clean_label(text)
+                self.do_actions(plan, quiet=True)
+                self.say(random.choice(t("act_reply").split("|")).format(a=plan.label), "priority", voice=True)
+            else:
+                self.say(t("act_unknown"), "priority", voice=True)
+        threading.Thread(target=run, daemon=True).start()
 
     def reply_with_motion(self, answer, anim=None):
         """Bin trả lời bằng lời (đọc to) và robot làm động tác kèm theo."""
@@ -528,7 +531,6 @@ class App:
             # trong lúc chờ nhận diện: chạy mô phỏng + dựng hình robot (OpenGL ở luồng chính)
             self.sim.talking = self.react_mode and self.speaker.speaking
             self.sim.speaking = self.speaker.speaking
-            self._next_action()                  # lệnh động tác tiếp theo (nếu đang có chuỗi động tác)
             self.sim.step(min(0.1, max(0.01, time.time() - tick)))
             self.sim_rgb = self.sim.render()
             self._frame_w = frame.shape[1]

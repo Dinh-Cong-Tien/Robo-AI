@@ -99,21 +99,26 @@ Bên dưới vẫn là **khung xương và khớp của Unitree G1** (đã bỏ 
 
 Chế độ đang dùng hiện ở góc trên ô robot ("Bắt chước 100% (B)" / "Phản hồi (B)").
 
-## Ra lệnh động tác bằng giọng nói
+## Ra lệnh động tác bằng giọng nói (động tác bất kỳ)
 
-Nói tên động tác là robot **làm ngay** và Bin đáp lại bằng giọng nói ("Được luôn, mình vẫy tay trái nè!"). Lệnh do chính bạn yêu cầu nên robot làm ở **cả hai chế độ**; xong động tác robot quay lại bắt chước bạn.
+Nói động tác nào robot làm động tác đó ngay, ở **cả hai chế độ**, và Bin đáp lại ("Ok, xem mình nằm xuống nhé!"). Không có danh sách cố định: `pose_composer.py` hiểu câu theo **bộ phận + hành động + hướng + mức độ** rồi tự ghép thành tư thế (giải IK cho tay, đặt khớp cho chân/thân/cổ, xoay cả thân khi nằm/lộn).
 
-| Bạn nói | Robot làm |
+| Thành phần | Ví dụ bạn nói |
 |---|---|
-| "vẫy tay", "vẫy tay **trái**", "wave your left hand" | Vẫy đúng tay đó (tay trái **của robot**); không nói tay nào thì tay phải |
-| "giơ tay (trái/phải)", "giơ hai tay", "đập tay" | Giơ một tay / hoan hô hai tay / high five |
-| "cúi chào", "chắp tay", "vỗ tay", "bắn tim", "khoanh tay", "nhún vai", "ú òa", "đặt tay lên đầu" | Động tác tương ứng |
-| "giơ ngón cái", "ngón cái xuống", "làm chữ V", "chỉ tay lên", "dấu OK", "cố lên" | Ký hiệu tay tương ứng (có thể kèm "tay trái/phải") |
-| "gật đầu", "lắc đầu", "chống cằm" | Gật / lắc đầu / làm bộ suy nghĩ |
-| "nhảy đi", "dance" | Chuỗi: hoan hô → vỗ tay → cổ vũ tay phải, tay trái → hoan hô |
-| "vẫy tay **rồi** cúi chào", "vỗ tay xong gật đầu" | Làm **lần lượt** từng động tác |
+| Tay theo hướng | "giơ tay trái lên cao", "dang hai tay ra", "đưa tay phải ra trước", "hạ tay xuống", "giơ tay chéo lên", "khoe cơ bắp", "chỉ sang trái" |
+| Tay chạm cơ thể | "đặt tay lên đầu", "chống hông", "che mặt", "bịt tai", "gãi đầu", "xoa bụng", "vỗ ngực", "đặt tay phải lên vai", "cúi người chạm đất" |
+| Chân | "co chân trái", "đá chân phải", "giơ chân sang ngang", "đứng một chân", "kiễng chân", "dạng chân", "dậm chân", "khuỵu gối", "bước lên trước" |
+| Đầu | "cúi đầu", "ngẩng đầu", "quay đầu sang trái", "nghiêng đầu sang phải", "gật đầu", "lắc đầu", "xoay cổ" |
+| Thân | "cúi người", "ngả người ra sau", "nghiêng người sang phải", "quay người", "vặn mình", "lắc hông", "xoay một vòng", "quay lưng lại" |
+| Cả thân | "ngồi xuống", "quỳ", "quỳ một chân", "ngồi bệt", "ngồi xếp bằng", "nằm xuống", "nằm sấp", "nằm nghiêng", "chống đẩy 3 cái", "trồng cây chuối", "lộn nhào", "nhảy lên 3 lần", "đi bộ", "chạy", "tiến lên", "lùi lại" |
+| Hoạt động / con vật / cảm xúc | "bơi", "bay", "đấm bốc", "đạp xe", "nhảy dây", "lái xe", "chèo thuyền", "bắn cung", "chào kiểu quân đội", "ném bóng", "nâng tạ", "leo", "giả làm con gà / con khỉ / con thỏ / siêu nhân", "tư thế cây yoga", "múa ba lê", "khóc", "cười", "giận", "sợ", "xấu hổ", "tập thể dục" |
+| Cử chỉ có sẵn | "vẫy tay", "bắn tim", "giơ ngón cái", "chữ V", "cúi chào", "vỗ tay", "khoanh tay", "nhảy đi" |
 
-"Trái/phải" chỉ được hiểu khi đi với "tay" hoặc "bên" (để "bạn phải vẫy tay" không bị hiểu là tay phải). Câu thường như "trời mưa không", "mình bị ốm đau đầu" không bị nhầm thành lệnh động tác.
+- **Ghép**: "giơ hai tay lên **và** co chân trái" → làm cùng lúc; "đặt tay lên đầu **rồi** cúi chào" → làm lần lượt, chuyển mượt giữa các bước.
+- **Mức độ**: "một chút" / "thật cao", "nhanh" / "chậm", "3 lần", "5 giây", "giữ nguyên".
+- **Trái/phải** là trái/phải **của robot** (giống phần bắt chước).
+- **Động tác lạ** ("giả làm cái cây trước gió", "múa quạt", "làm động tác chào mặt trời"): AI trên máy (Qwen2.5) đổi thành các lệnh đơn giản ở trên rồi robot làm theo, ví dụ "giả làm cái cây trước gió" → "giơ hai tay lên cao rồi lắc hông".
+- **Không nhầm trò chuyện thành lệnh**: câu phải bắt đầu bằng động từ động tác (sau "Bin ơi", "hãy"...) — "hôm nay ngồi học mệt quá", "kể chuyện cười đi", "bạn có biết bơi không" vẫn là trò chuyện.
 
 ## Cử chỉ được nhận diện (và động tác đáp lại ở chế độ Phản hồi)
 
@@ -177,7 +182,7 @@ Cách nhận ra động tác chào:
 | "... là gì", "... là ai", "... ở đâu" | Tra Wikipedia, đọc 1–2 câu tóm tắt |
 | "chế độ bắt chước" / "chế độ phản hồi" | Robot chỉ bắt chước đúng 100% / robot đáp lại cử chỉ bằng động tác |
 | "mình đang làm gì", "bạn thấy gì", "nhìn xem" | Bin nói cử chỉ / hành động máy đang nhận ra |
-| "vẫy tay trái", "cúi chào", "bắn tim", "nhảy đi", "vẫy tay rồi cúi chào"... | Robot làm động tác đó ngay (xem mục *Ra lệnh động tác bằng giọng nói*) |
+| "giơ tay trái lên cao", "nằm xuống", "giả làm con gà", "vẫy tay rồi cúi chào"... | Robot làm động tác đó ngay (xem mục *Ra lệnh động tác bằng giọng nói*) |
 | "cử chỉ" | Hướng dẫn các cử chỉ |
 | "nhận diện được bao nhiêu cử chỉ" | Đọc số cử chỉ đã nhận diện |
 | "đặt lại" | Đặt lại bộ đếm cử chỉ |
@@ -269,6 +274,7 @@ Micro ─► Whisper (nhận diện ngôn ngữ) ─► ngoại ngữ: Google Tr
 | `download_models.py` | Tải mô hình trò chuyện về `models/llm/` |
 | `assistant.py` | Hỏi đáp: ngày giờ, thời tiết (Open-Meteo, tách địa điểm + ngày từ câu hỏi), kiến thức (Wikipedia) |
 | `commands.py` | Hiểu lệnh nói tiếng Việt + tiếng Anh |
+| `pose_composer.py` | Hiểu câu ra lệnh động tác bất kỳ (bộ phận + hành động + hướng) và ghép thành chuỗi tư thế cho robot |
 | `i18n.py` | Toàn bộ câu nói / chữ giao diện cho 2 ngôn ngữ |
 | `models/` | `gesture_recognizer.task` (cử chỉ tay), `pose_landmarker_full.task` (cơ thể; `pose_landmarker_heavy.task` nếu tải về để dùng `--model heavy`), `g1/` (mô hình robot hình người Unitree G1 từ [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), giấy phép BSD-3 trong `models/g1/LICENSE`) |
 

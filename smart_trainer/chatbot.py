@@ -142,6 +142,30 @@ class ChatBot:
                     break
         return self._tok.decode(ids, skip_special_tokens=True), done
 
+    def complete(self, messages, max_tokens=60):
+        """Sinh văn bản cho một đoạn hội thoại tự soạn (không lưu lịch sử), vd. dịch yêu cầu động tác
+        thành các lệnh đơn giản. Trả về (chuỗi, mã lỗi) như reply()."""
+        if self.status == "loading":
+            return None, "loading"
+        if self.status not in ("ready", "busy"):
+            return None, "missing" if self.status in ("missing", "off") else "error"
+        prompt = "".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages)
+        prompt += "<|im_start|>assistant\n"
+        with self._lock:
+            self.status = "busy"
+            try:
+                tokens = self._tok.encode(prompt, add_special_tokens=False).tokens
+                res = self._gen.generate_batch([tokens], max_length=max_tokens, sampling_topk=1,
+                                               end_token=["<|im_end|>", "<|endoftext|>"],
+                                               include_prompt_in_result=False)
+                out = self._tok.decode(res[0].sequences_ids[0], skip_special_tokens=True).strip()
+            except Exception as e:
+                print(f"[AI] Lỗi: {e}")
+                return None, "error"
+            finally:
+                self.status = "ready"
+        return out, None
+
     def reply(self, text, context="", on_sentence=None):
         """Trả về (câu trả lời đầy đủ, mã lỗi). Mã lỗi: None, "loading", "missing", "error".
         on_sentence(câu): gọi ngay khi mỗi câu viết xong, để đọc to sớm thay vì chờ cả đoạn."""
