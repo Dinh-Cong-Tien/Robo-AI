@@ -1,0 +1,11 @@
+mediapipe>=0.10.14
+opencv-python
+numpy
+pillow
+edge-tts
+pygame
+SpeechRecognition
+pyaudio
+faster-whisper
+deep-translator
+requests

@@ -1,0 +1,275 @@
+"""Giọng nói: đọc (edge-tts) và nghe lệnh (Google Speech Recognition).
+Ngôn ngữ (tiếng Việt / tiếng Anh) lấy theo i18n.get_lang() tại thời điểm nói/nghe.
+
+- Câu nói được tổng hợp thành mp3 và lưu cache trong thư mục TEMP, lần sau
+  phát lại ngay không cần mạng.
+- Đọc chạy ở luồng riêng nên không làm giật video.
+- Trong lúc trợ lý đang nói, phần nghe bỏ qua âm thanh thu được để không
+  tự "nghe" giọng của chính mình.
+"""
+import asyncio
+import hashlib
+import os
+import queue
+import tempfile
+import threading
+import time
+from collections import deque
+
+from commands import parse
+from i18n import lang_info
+
+
+class Speaker:
+    EDGE_TIMEOUT = 2.5   # giây chờ tối đa giọng edge-tts trước khi chuyển sang giọng Google
+
+    def __init__(self, enabled=True, rate="+10%"):
+        self.enabled = enabled
+        self.rate = rate
+        self.cache_dir = os.path.join(tempfile.gettempdir(), "smart_trainer_tts")
+        os.makedirs(self.cache_dir, exist_ok=True)
+        self.speaking = False
+        self._handling = False      # đang tạo hoặc phát một câu
+        self.last_end = 0.0
+        self.status = "s_on" if enabled else "s_off"
+        self._items = deque()
+        self._cv = threading.Condition()
+        self._running = True
+        self._mixer_ok = False
+        try:
+            import pygame
+            pygame.mixer.init()
+            self._pg = pygame
+            self._mixer_ok = True
+        except Exception as e:  # không có thiết bị âm thanh
+            print(f"[Giọng nói] Không khởi tạo được loa: {e}")
+            self.status = "s_audio_error"
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    # ---------------- API ----------------
+    def say(self, text, kind="info"):
+        """kind='count' : chỉ giữ số đếm mới nhất trong hàng đợi.
+        kind='priority': xoá hàng đợi và nói ngay."""
+        print(f"[Bin] {text}")
+        if not (self.enabled and self._mixer_ok):
+            return
+        with self._cv:
+            if kind == "priority":
+                self._items.clear()
+            elif kind == "count":
+                self._items = deque(i for i in self._items if i[2] != "count")
+            self._items.append((time.time(), text, kind, lang_info()["tts_voice"]))
+            self._cv.notify()
+
+    def prefetch(self, texts):
+        """Tổng hợp trước các câu hay dùng (chạy nền)."""
+        voice = lang_info()["tts_voice"]
+
+        def run():
+            for t in texts:
+                if not self._running:
+                    break
+                try:
+                    self._synth(t, voice)
+                except Exception:
+                    break  # mất mạng: bỏ qua
+        threading.Thread(target=run, daemon=True).start()
+
+    def heard_recently(self, since):
+        """True nếu trợ lý đã/đang nói kể từ thời điểm `since`."""
+        return self.speaking or self.last_end > since
+
+    @property
+    def busy(self):
+        return self.speaking or self._handling or bool(self._items)
+
+    def wait_until_done(self, timeout=10):
+        end = time.time() + timeout
+        while self.busy and time.time() < end:
+            time.sleep(0.1)
+
+    def close(self):
+        self._running = False
+        with self._cv:
+            self._cv.notify()
+
+    # ---------------- nội bộ ----------------
+    def _path(self, text, voice):
+        h = hashlib.md5(f"{voice}|{self.rate}|{text}".encode("utf-8")).hexdigest()
+        return os.path.join(self.cache_dir, h + ".mp3")
+
+    def _synth(self, text, voice):
+        """Tạo file mp3 cho câu nói (có cache). Ưu tiên giọng edge-tts (tự nhiên hơn);
+        nếu dịch vụ chậm quá EDGE_TIMEOUT giây hoặc lỗi thì dùng giọng Google (nhanh ~1s)."""
+        path = self._path(text, voice)
+        if os.path.exists(path):
+            return path
+        tmp = f"{path}.{threading.get_ident()}.tmp"
+        try:
+            import edge_tts
+            asyncio.run(asyncio.wait_for(
+                edge_tts.Communicate(text, voice, rate=self.rate).save(tmp), timeout=self.EDGE_TIMEOUT))
+            if os.path.getsize(tmp) == 0:
+                raise RuntimeError("edge-tts trả về file rỗng")
+        except Exception:
+            self._google_tts(text, voice.split("-")[0], tmp)
+        os.replace(tmp, path)
+        return path
+
+    @staticmethod
+    def _google_tts(text, lang, out_path):
+        """Giọng đọc dự phòng của Google Translate (tối đa ~200 ký tự mỗi lần gọi)."""
+        import re
+        import requests
+        chunks, cur = [], ""
+        for part in re.split(r"(?<=[.,!?;:])\s+", text):
+            while len(part) > 180:                      # câu quá dài: cắt theo dấu cách
+                cut = part.rfind(" ", 0, 180)
+                cut = cut if cut > 0 else 180
+                chunks.append(part[:cut])
+                part = part[cut:].strip()
+            if cur and len(cur) + len(part) + 1 > 180:
+                chunks.append(cur)
+                cur = part
+            else:
+                cur = f"{cur} {part}".strip()
+        if cur:
+            chunks.append(cur)
+        with open(out_path, "wb") as f:
+            for chunk in chunks:
+                r = requests.get("https://translate.google.com/translate_tts",
+                                 params={"ie": "UTF-8", "client": "tw-ob", "tl": lang, "q": chunk},
+                                 headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+                r.raise_for_status()
+                f.write(r.content)
+
+    def _worker(self):
+        while self._running:
+            with self._cv:
+                while self._running and not self._items:
+                    self._cv.wait()
+                if not self._running:
+                    return
+                ts, text, kind, voice = self._items.popleft()
+                self._handling = True
+            try:
+                self._speak(ts, text, kind, voice)
+            finally:
+                self._handling = False
+
+    def _speak(self, ts, text, kind, voice):
+        if kind != "priority" and time.time() - ts > 8:
+            return  # câu đã cũ, bỏ qua
+        try:
+            path = self._synth(text, voice)
+            self.status = "s_on"
+        except Exception as e:
+            self.status = "s_offline"
+            print(f"[Giọng nói] Không tạo được giọng: {e}")
+            return
+        try:
+            self.speaking = True
+            self._pg.mixer.music.load(path)
+            self._pg.mixer.music.play()
+            while self._pg.mixer.music.get_busy() and self._running:
+                time.sleep(0.03)
+            self._pg.mixer.music.unload()
+        except Exception as e:
+            print(f"[Giọng nói] Lỗi phát âm thanh: {e}")
+        finally:
+            self.speaking = False
+            self.last_end = time.time()
+
+
+class Listener:
+    """Nghe liên tục ở luồng nền, đưa sự kiện vào hàng đợi `events`:
+        ("text", câu)            – câu nhận dạng được (dùng làm lệnh)
+        ("translation", {...})   – chế độ phiên dịch: câu gốc + bản dịch
+        ("translate_error", ...) – phiên dịch thất bại
+    Khi `interpreter.enabled` = True, âm thanh được đưa cho Whisper (tự nhận
+    diện ngôn ngữ) thay vì Google Speech."""
+
+    def __init__(self, speaker, interpreter=None):
+        self.speaker = speaker
+        self.interpreter = interpreter
+        self.events = queue.Queue()
+        self.status = "s_off"
+        self.last_heard = ""
+        self._stop = None
+
+    @property
+    def active(self):
+        return self._stop is not None
+
+    def start(self):
+        if self._stop:
+            return True
+        try:
+            import speech_recognition as sr
+            self._sr = sr
+            self.recognizer = sr.Recognizer()
+            self.recognizer.dynamic_energy_threshold = True
+            self.recognizer.pause_threshold = 0.7
+            mic = sr.Microphone()
+            with mic as source:
+                self.recognizer.adjust_for_ambient_noise(source, duration=0.8)
+            self._stop = self.recognizer.listen_in_background(mic, self._callback, phrase_time_limit=10)
+            self.status = "s_listening"
+            return True
+        except Exception as e:
+            print(f"[Micro] Không mở được micro: {e}")
+            self.status = "s_mic_error"
+            return False
+
+    def stop(self):
+        if self._stop:
+            self._stop(wait_for_stop=False)
+            self._stop = None
+        self.status = "s_off"
+
+    def _callback(self, recognizer, audio):
+        duration = len(audio.frame_data) / (audio.sample_rate * audio.sample_width)
+        captured_from = time.time() - duration - 0.3
+        if self.speaker.heard_recently(captured_from):
+            return  # đoạn thu có lẫn giọng của trợ lý
+
+        if self.interpreter is not None and self.interpreter.enabled:
+            # Câu lệnh ngắn "tắt phiên dịch" dễ bị Whisper nhận nhầm ngôn ngữ, nên
+            # kiểm tra bằng Google (theo ngôn ngữ của ứng dụng) trước.
+            text = self._google(recognizer, audio)
+            if text and parse(text)[0] == "translate_off":
+                self.last_heard = text
+                self.events.put(("text", text))
+                return
+            try:
+                event = self.interpreter.process(audio)
+            except Exception as e:
+                print(f"[Phiên dịch] Lỗi: {e}")
+                event = None
+            if event:
+                if event[0] == "text" and text:
+                    # Nói đúng ngôn ngữ của ứng dụng -> là lệnh. Google nghe tiếng Việt
+                    # chính xác hơn Whisper base nên dùng câu của Google.
+                    event = ("text", text)
+                if event[0] == "text":
+                    self.last_heard = event[1]
+                elif event[1]:
+                    self.last_heard = event[1]["text"]
+                self.events.put(event)
+            return
+
+        text = self._google(recognizer, audio)
+        if text:
+            self.last_heard = text
+            self.events.put(("text", text))
+
+    def _google(self, recognizer, audio):
+        try:
+            text = recognizer.recognize_google(audio, language=lang_info()["stt"])
+        except self._sr.UnknownValueError:
+            return None
+        except self._sr.RequestError:
+            self.status = "s_offline"
+            return None
+        self.status = "s_listening"
+        return text
