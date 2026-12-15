@@ -41,7 +41,71 @@ def strip_accents(text):
 QUESTION_MARKERS = ["la gi", "la ai", "o dau", "khi nao", "bao nhieu", "tai sao", "vi sao", "nhu the nao",
                     "the nao", "cai gi", "what", "who", "where", "when", "why", "how"]
 # Lệnh vẫn ưu tiên kể cả khi câu có dạng câu hỏi
-ALWAYS_COMMAND = {"translate_off", "translate_on", "quit", "date", "weather", "time"}
+ALWAYS_COMMAND = {"translate_off", "translate_on", "quit", "date", "weather", "time", "action"}
+
+# ---------------------------------------------------------------- lệnh động tác bằng giọng nói
+# "vẫy tay", "giơ tay trái", "cúi chào", "bắn tim", "vẫy tay rồi cúi chào"... -> robot làm động tác đó.
+# (động tác, [từ khoá không dấu]) — so khớp cụm dài trước
+ACTIONS = [
+    ("wave", ["vay tay", "vay chao", "vay vay", "wave", "waving"]),
+    ("bow", ["cui chao", "cui dau chao", "cui nguoi", "cui dau", "bow"]),
+    ("namaste", ["chap tay", "namaste"]),
+    ("clap", ["vo tay", "clap", "clap your hands"]),
+    ("heart", ["ban tim", "tha tim", "lam hinh trai tim", "make a heart", "heart sign"]),
+    ("thumbs_up", ["gio ngon cai", "ngon cai len", "like di", "gio like", "thumbs up"]),
+    ("thumbs_down", ["ngon cai xuong", "dislike", "thumbs down"]),
+    ("victory", ["chu v", "hinh chu v", "victory", "peace sign"]),
+    ("point_up", ["chi len", "chi tay len", "gio ngon tro", "point up"]),
+    ("ok", ["ky hieu ok", "dau ok", "ra dau ok", "ok sign"]),
+    ("call", ["goi dien di", "lam dong tac goi dien", "nghe dien thoai", "call me sign"]),
+    ("ily", ["i love you bang tay", "ky hieu i love you", "i love you sign"]),
+    ("cheer", ["gio hai tay", "gio ca hai tay", "hoan ho", "cheer", "raise both hands"]),
+    ("high_five", ["gio tay", "dap tay", "high five", "raise your hand", "raise hand"]),
+    ("fist_pump", ["co len", "gio nam dam", "nam tay", "fist pump"]),
+    ("nod", ["gat dau", "nod"]),
+    ("shake", ["lac dau", "shake your head"]),
+    ("think", ["suy nghi di", "lam bo suy nghi", "chong cam", "think pose"]),
+    ("shrug", ["nhun vai", "shrug"]),
+    ("peekaboo", ["u oa", "che mat", "peekaboo", "peek a boo"]),
+    ("hands_on_head", ["tay len dau", "dat tay len dau", "om dau di", "hai tay om dau", "hands on head"]),
+    ("cross_arms", ["khoanh tay", "cross your arms", "fold your arms", "cross arms"]),
+    ("dance", ["nhay", "nhay mua", "nhay di", "dance"]),
+]
+# động tác một tay: câu trả lời nói rõ tay nào
+SIDED_ACTIONS = {"wave", "thumbs_up", "thumbs_down", "victory", "point_up", "ok", "call", "ily", "high_five",
+                 "fist_pump", "think"}
+# động tác ghép từ nhiều động tác có sẵn
+SEQUENCES = {"dance": ["cheer", "clap", "fist_pump", "fist_pump@other", "cheer"]}
+_ACTION_KEYS = sorted(((k, a) for a, ks in ACTIONS for k in ks), key=lambda x: -len(x[0].split()))
+_SPLIT = re.compile(r"\b(?:roi|sau do|xong roi|xong|tiep theo|va|then|and)\b")
+
+
+def _side(plain):
+    """Tay nào: chỉ tính "trái/phải" khi đi với "tay"/"bên" (tránh nhầm "phải" = "cần phải")."""
+    if re.search(r"\b(tay|ben) trai\b|\bleft\b", plain):
+        return "left"
+    if re.search(r"\b(tay|ben) phai\b|\bright\b", plain):
+        return "right"
+    return None                                # không nói tay nào
+
+
+def parse_actions(text):
+    """Trả về danh sách [(động tác, tay)] theo thứ tự trong câu, hoặc [] nếu câu không có lệnh động tác."""
+    out = []
+    for seg in _SPLIT.split(strip_accents(text)):
+        seg = " " + re.sub(r"[^\w\s]", " ", seg) + " "
+        for key, act in _ACTION_KEYS:
+            if re.search(rf"\b{re.escape(key)}\b", seg):
+                side = _side(seg)
+                if act in SEQUENCES:
+                    main_side = side or "right"
+                    other = "left" if main_side == "right" else "right"
+                    out += [(a.split("@")[0], other if a.endswith("@other") else main_side) for a in SEQUENCES[act]]
+                    out.append(("_label", act))
+                else:
+                    out.append((act, side))
+                break
+    return out
 
 
 def is_question(text):
@@ -52,6 +116,9 @@ def is_question(text):
 def parse(text):
     """Trả về (lệnh, tham số) hoặc (None, None)."""
     plain = strip_accents(text)
+    acts = parse_actions(text)
+    if acts:                                   # "vẫy tay chào" là lệnh động tác, không chỉ là lời chào
+        return "action", acts
     for cmd, keys in RULES:
         if any(re.search(rf"\b{re.escape(strip_accents(k))}\b", plain) for k in keys):
             return cmd, None

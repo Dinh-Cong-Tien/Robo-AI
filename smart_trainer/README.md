@@ -99,6 +99,22 @@ Bên dưới vẫn là **khung xương và khớp của Unitree G1** (đã bỏ 
 
 Chế độ đang dùng hiện ở góc trên ô robot ("Bắt chước 100% (B)" / "Phản hồi (B)").
 
+## Ra lệnh động tác bằng giọng nói
+
+Nói tên động tác là robot **làm ngay** và Bin đáp lại bằng giọng nói ("Được luôn, mình vẫy tay trái nè!"). Lệnh do chính bạn yêu cầu nên robot làm ở **cả hai chế độ**; xong động tác robot quay lại bắt chước bạn.
+
+| Bạn nói | Robot làm |
+|---|---|
+| "vẫy tay", "vẫy tay **trái**", "wave your left hand" | Vẫy đúng tay đó (tay trái **của robot**); không nói tay nào thì tay phải |
+| "giơ tay (trái/phải)", "giơ hai tay", "đập tay" | Giơ một tay / hoan hô hai tay / high five |
+| "cúi chào", "chắp tay", "vỗ tay", "bắn tim", "khoanh tay", "nhún vai", "ú òa", "đặt tay lên đầu" | Động tác tương ứng |
+| "giơ ngón cái", "ngón cái xuống", "làm chữ V", "chỉ tay lên", "dấu OK", "cố lên" | Ký hiệu tay tương ứng (có thể kèm "tay trái/phải") |
+| "gật đầu", "lắc đầu", "chống cằm" | Gật / lắc đầu / làm bộ suy nghĩ |
+| "nhảy đi", "dance" | Chuỗi: hoan hô → vỗ tay → cổ vũ tay phải, tay trái → hoan hô |
+| "vẫy tay **rồi** cúi chào", "vỗ tay xong gật đầu" | Làm **lần lượt** từng động tác |
+
+"Trái/phải" chỉ được hiểu khi đi với "tay" hoặc "bên" (để "bạn phải vẫy tay" không bị hiểu là tay phải). Câu thường như "trời mưa không", "mình bị ốm đau đầu" không bị nhầm thành lệnh động tác.
+
 ## Cử chỉ được nhận diện (và động tác đáp lại ở chế độ Phản hồi)
 
 Câu phản hồi chỉ hiện chữ trong khung hội thoại, Bin không đọc to.
@@ -161,6 +177,7 @@ Cách nhận ra động tác chào:
 | "... là gì", "... là ai", "... ở đâu" | Tra Wikipedia, đọc 1–2 câu tóm tắt |
 | "chế độ bắt chước" / "chế độ phản hồi" | Robot chỉ bắt chước đúng 100% / robot đáp lại cử chỉ bằng động tác |
 | "mình đang làm gì", "bạn thấy gì", "nhìn xem" | Bin nói cử chỉ / hành động máy đang nhận ra |
+| "vẫy tay trái", "cúi chào", "bắn tim", "nhảy đi", "vẫy tay rồi cúi chào"... | Robot làm động tác đó ngay (xem mục *Ra lệnh động tác bằng giọng nói*) |
 | "cử chỉ" | Hướng dẫn các cử chỉ |
 | "nhận diện được bao nhiêu cử chỉ" | Đọc số cử chỉ đã nhận diện |
 | "đặt lại" | Đặt lại bộ đếm cử chỉ |
