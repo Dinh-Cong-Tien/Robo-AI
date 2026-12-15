@@ -36,6 +36,7 @@ class Speaker:
         self._cv = threading.Condition()
         self._running = True
         self._mixer_ok = False
+        self._edge_down_until = 0.0
         try:
             import pygame
             pygame.mixer.init()
@@ -106,12 +107,16 @@ class Speaker:
             return path
         tmp = f"{path}.{threading.get_ident()}.tmp"
         try:
+            if time.time() < self._edge_down_until:
+                raise RuntimeError("edge-tts đang lỗi, dùng giọng Google")
             import edge_tts
             asyncio.run(asyncio.wait_for(
                 edge_tts.Communicate(text, voice, rate=self.rate).save(tmp), timeout=self.EDGE_TIMEOUT))
             if os.path.getsize(tmp) == 0:
                 raise RuntimeError("edge-tts trả về file rỗng")
         except Exception:
+            if time.time() >= self._edge_down_until:
+                self._edge_down_until = time.time() + 300     # 5 phút không thử lại edge-tts cho nhanh
             self._google_tts(text, voice.split("-")[0], tmp)
         os.replace(tmp, path)
         return path
@@ -181,10 +186,26 @@ class Speaker:
             self.last_end = time.time()
 
 
+_VI_CHARS = set("ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ")
+
+
+def _looks_like_app_lang(text):
+    """Câu Google nghe được (theo ngôn ngữ ứng dụng) có thật là ngôn ngữ đó không.
+    Tiếng Việt: phải có chữ có dấu; tiếng Anh: chỉ chữ ASCII."""
+    from i18n import get_lang
+    letters = [c for c in text.lower() if c.isalpha()]
+    if not letters:
+        return False
+    if get_lang() == "vi":
+        return sum(c in _VI_CHARS for c in letters) / len(letters) >= 0.12
+    return all(c.isascii() for c in letters)
+
+
 class Listener:
     """Nghe liên tục ở luồng nền, đưa sự kiện vào hàng đợi `events`:
         ("text", câu)            – câu nhận dạng được (dùng làm lệnh)
         ("translation", {...})   – chế độ phiên dịch: câu gốc + bản dịch
+        ("heard", {...})         – vừa nghe được câu ngoại ngữ (chưa dịch xong)
         ("translate_error", ...) – phiên dịch thất bại
     Khi `interpreter.enabled` = True, âm thanh được đưa cho Whisper (tự nhận
     diện ngôn ngữ) thay vì Google Speech."""
@@ -231,22 +252,39 @@ class Listener:
         duration = len(audio.frame_data) / (audio.sample_rate * audio.sample_width)
         captured_from = time.time() - duration - 0.3
         if self.speaker.heard_recently(captured_from):
+            print(f"[Micro] Bỏ qua đoạn {duration:.1f}s vì lúc đó Bin đang nói")
             return  # đoạn thu có lẫn giọng của trợ lý
+        print(f"[Micro] Thu được đoạn {duration:.1f}s, đang nhận dạng...")
 
         if self.interpreter is not None and self.interpreter.enabled:
             # Câu lệnh ngắn "tắt phiên dịch" dễ bị Whisper nhận nhầm ngôn ngữ, nên
             # kiểm tra bằng Google (theo ngôn ngữ của ứng dụng) trước.
             text = self._google(recognizer, audio)
-            if text and parse(text)[0] == "translate_off":
+            cmd = parse(text)[0] if text else None
+            if cmd and (cmd == "translate_off" or _looks_like_app_lang(text) or len(text.split()) <= 2):
+                # câu là lệnh của ứng dụng (tắt phiên dịch, "alo", "mấy giờ rồi"...) -> xử lý ngay, không dịch
                 self.last_heard = text
                 self.events.put(("text", text))
                 return
             try:
-                event = self.interpreter.process(audio)
+                def heard(src, said):
+                    if text and _looks_like_app_lang(text):
+                        return              # thật ra là tiếng Việt -> không hiện khung "đang dịch"
+                    self.last_heard = said
+                    self.events.put(("heard", {"src": src, "text": said}))
+                event = self.interpreter.process(audio, on_heard=heard)
             except Exception as e:
                 print(f"[Phiên dịch] Lỗi: {e}")
                 event = None
+            if event is None and text:
+                # Whisper chưa tải xong / không nghe ra chữ, nhưng Google đã nghe được -> dùng làm lệnh
+                event = ("text", text)
+            elif event and event[0] in ("translation", "translate_error") and text and _looks_like_app_lang(text):
+                # Whisper nhận nhầm tiếng Việt thành ngôn ngữ khác (hay gặp với câu ngắn)
+                print(f"[Micro] Whisper đoán '{event[1].get('src') if event[1] else '?'}' nhưng câu là tiếng Việt")
+                event = ("text", text)
             if event:
+                print(f"[Micro] -> {event[0]}: {event[1] if event[0] == 'text' else (event[1] or {}).get('text')}")
                 if event[0] == "text" and text:
                     # Nói đúng ngôn ngữ của ứng dụng -> là lệnh. Google nghe tiếng Việt
                     # chính xác hơn Whisper base nên dùng câu của Google.
@@ -256,12 +294,17 @@ class Listener:
                 elif event[1]:
                     self.last_heard = event[1]["text"]
                 self.events.put(event)
+            else:
+                print("[Micro] Không nhận ra câu nào")
             return
 
         text = self._google(recognizer, audio)
         if text:
+            print(f"[Micro] -> text: {text}")
             self.last_heard = text
             self.events.put(("text", text))
+        else:
+            print("[Micro] Không nhận ra câu nào")
 
     def _google(self, recognizer, audio):
         try:

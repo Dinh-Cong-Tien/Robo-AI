@@ -1,5 +1,6 @@
-"""SMART TRAINER: theo dõi tư thế (dáng ngồi) của người bằng thị giác máy tính,
-có trợ lý giọng nói "Bin" (tiếng Việt mặc định, có tiếng Anh) phản hồi, nhận lệnh nói và phiên dịch.
+"""ROBO-AI: robot "Bin" (tiếng Việt mặc định, có tiếng Anh):
+robot hình người 3D (MuJoCo, Unitree G1) bắt chước cơ thể, bàn tay và cử chỉ của người qua webcam,
+phiên dịch giọng nói, trả lời câu hỏi (tra cứu Internet).
 
 Chạy:
     python main.py                       # webcam, tiếng Việt
@@ -9,11 +10,15 @@ Chạy:
     python main.py --help                # xem tất cả tuỳ chọn
 """
 import argparse
+import collections
 import csv
 import datetime
+import math
 import os
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 os.environ.setdefault("GLOG_minloglevel", "2")       # ẩn bớt log của MediaPipe
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
@@ -22,21 +27,28 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import cv2
 
-from commands import parse
-from hud import CYAN, GRAY, GREEN, Hud, RED, WHITE, YELLOW
-from i18n import LANGS, get_lang, lang_info, set_lang, t
-from pose_detector import PoseDetector, draw_skeleton
-from posture import ALERT_KEYS, GOOD, PostureMonitor
-from translator import Interpreter, lang_name
+import assistant
+from chatbot import ChatBot
+from commands import ALWAYS_COMMAND, is_question, parse
+from i18n import LANGS, get_lang, set_lang, t
+from pose_detector import L_SHOULDER, L_WRIST, NOSE, R_SHOULDER, R_WRIST, PoseDetector, draw_skeleton
+from gestures import GESTURES, GestureDetector, GestureMonitor, draw_hands
+from humanoid_sim import HumanoidSim
+from translator import Interpreter
+from ui import H as UI_H, SIM_SIZE, W as UI_W, Dashboard
 from voice import Listener, Speaker
+
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(HERE, "models", "pose_landmarker_full.task")
-LOG_PATH = os.path.join(HERE, "logs", "sessions.csv")
-WINDOW = "Smart Trainer"
+GESTURE_MODEL = os.path.join(HERE, "models", "gesture_recognizer.task")
+LOG_PATH = os.path.join(HERE, "logs", "gestures.csv")
+PHOTO_DIR = os.path.join(HERE, "captures")
+WINDOW = "Robo-AI - Bin"
+
 
 class App:
     def __init__(self, args):
@@ -44,14 +56,20 @@ class App:
         set_lang(args.lang)
         print(t("loading"))
         self.detector = PoseDetector(MODEL_PATH)
-        self.mode = PostureMonitor()
+        self.gesture_detector = GestureDetector(GESTURE_MODEL)
+        self.mode = GestureMonitor()
+        self._pool = ThreadPoolExecutor(max_workers=2)   # nhận diện tay + cơ thể chạy song song với mô phỏng robot
+        self.sim = HumanoidSim(*SIM_SIZE)
+        self.hands = []
+        self._photo_pending = False
 
         self.speaker = Speaker(enabled=not args.no_voice)
         self.interpreter = Interpreter(args.whisper_model)
         self.listener = Listener(self.speaker, self.interpreter)
         self.translation = None          # kết quả phiên dịch gần nhất
         self._tr_wanted = False          # người dùng có đang muốn bật phiên dịch không
-        self.hud = Hud()
+        self.ui = Dashboard()
+        self.chat = collections.deque(maxlen=30)   # hội thoại: ("you" | "bin", câu)
 
         self.running = True
         self.paused = False
@@ -64,33 +82,45 @@ class App:
         self._dark_since = None
         self.camera_dark = False
         self._last_unknown = 0.0
+        self._react_label = ""
+        self._last_pose = None
+        self._frame_w = 1280
+        self._last_user_text = 0.0
+        self.bot = ChatBot(enabled=not args.no_ai)
+        self._ai_warned = False
         self._fps = 0.0
         self.prefetch()
 
     def prefetch(self):
         """Tạo sẵn giọng đọc cho các câu hay dùng của ngôn ngữ hiện tại."""
         self.speaker.prefetch(
-            [t(k) for k in ALERT_KEYS] + [t("posture_fixed"), self.mode.hint, t("greeting")])
+            [t(f"say_{g}") for g in GESTURES] + [t("hint_gesture"), t("greeting")])
 
     # ------------------------------------------------------------ giọng nói
-    def say(self, text, kind="info"):
+    def say(self, text, kind="info", voice=False):
+        """Bin chỉ ĐỌC TO khi đang trả lời câu ai đó vừa nói (voice=True);
+        các thông báo khác (cử chỉ, trạng thái, cảnh báo) chỉ hiện chữ trên màn hình."""
         self.last_said = text
-        self.speaker.say(text, kind)
+        self.chat.append(("bin", text))
+        if voice:
+            self.speaker.say(text, kind)
+        else:
+            print(f"[Bin] {text}")
 
-    def set_language(self, lang):
+    def set_language(self, lang, voice=False):
         if lang not in LANGS:
             return
         set_lang(lang)
         self.prefetch()
-        self.say(t("lang_switched"), "priority")
+        self.say(t("lang_switched"), "priority", voice)
 
     # ------------------------------------------------------------ phiên dịch
-    def set_translation(self, on):
+    def set_translation(self, on, voice=False):
         """Bật/tắt chế độ phiên dịch: nói ngôn ngữ bất kỳ -> hiện + đọc bản dịch."""
         self._tr_wanted = on
         if not on:
             self.interpreter.enabled = False
-            self.say(t("tr_off"), "priority")
+            self.say(t("tr_off"), "priority", voice)
             return
         if not self.listener.active:
             self.listener.start()
@@ -100,54 +130,120 @@ class App:
                 return
             if ok:
                 self.interpreter.enabled = True
-                self.say(t("tr_on"), "priority")
+                self.say(t("tr_on"), "priority", voice)
             else:
-                self.say(t("tr_load_fail"), "priority")
+                self.say(t("tr_load_fail"), "priority", voice)
 
         if self.interpreter.model is None:
-            self.say(t("tr_loading"), "priority")
+            self.say(t("tr_loading"), "priority", voice)
         self.interpreter.load_async(on_ready=ready)
 
     def handle_event(self, kind, payload):
         if kind == "text":
             self.handle_text(payload)
+        elif kind == "heard":
+            # Hiện câu gốc ngay, bản dịch sẽ đến ngay sau đó
+            self.translation = dict(payload, translated=None, time=time.time())
+            self.chat.append(("you", payload["text"]))
         elif kind == "translation":
             payload["time"] = time.time()
+            if not (self.translation and self.translation.get("text") == payload["text"]):
+                self.chat.append(("you", payload["text"]))
             self.translation = payload
             print(f"[{payload['src']}] {payload['text']}  ->  {payload['translated']}")
-            self.say(payload["translated"], "priority")
+            self.say(payload["translated"], "priority", voice=True)
         elif kind == "translate_error":
-            self.say(t("tr_error"), "priority")
+            if self.translation and self.translation.get("translated") is None:
+                self.translation["translated"] = "…"
+            self.say(t("tr_error"), "priority", voice=True)
 
-    # ------------------------------------------------------------ theo dõi
-    def record_current(self):
-        """Lưu kết quả lượt theo dõi hiện tại vào lịch sử + file CSV."""
-        m = self.mode
-        text = m.summary()
-        if not text:
-            return
-        duration = int(m.good_time + m.bad_time)
-        value, note = round(m.good_ratio * 100), t("log_reminded", n=m.count)
-        self.history.append(text)
+    # ------------------------------------------------------------ cử chỉ
+    def on_gesture(self, gesture, text, anim, action):
+        """Robot phản ứng với một cử chỉ vừa nhận diện."""
+        print(f"[Cử chỉ] {gesture}")
+        self.chat.append(("you", f"[{t('g_' + gesture)}]"))
+        # Chỉ nói khi không làm phiền cuộc trò chuyện: trong lúc Bin nói, micro phải bỏ qua âm thanh
+        # (để không tự nghe giọng mình), nên nói quá nhiều sẽ "nuốt" mất câu của người dùng.
+        if anim and not self.paused:          # robot đáp lại bằng một động tác hợp với cử chỉ
+            self.sim.play(anim, self._gesture_side(gesture))
+            self._react_label = t("g_" + gesture)
+        if text:
+            self.say(text)                     # chỉ hiện chữ, không đọc to
+        if action == "photo":
+            self._photo_pending = True
         os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
         new = not os.path.exists(LOG_PATH)
         with open(LOG_PATH, "a", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             if new:
-                w.writerow(["thoi_gian", "che_do", "phan_tram_dung_tu_the", "thoi_luong_giay", "ghi_chu"])
-            w.writerow([datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), m.name, value, duration, note])
-        m.reset()  # đã lưu thì xoá để không tính trùng
+                w.writerow(["thoi_gian", "cu_chi", "ten", "do_tin_cay"])
+            w.writerow([datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), gesture,
+                        t("g_" + gesture), round(self.mode.score, 2)])
 
-    def reset_mode(self):
-        self.record_current()
+    def take_photo(self, frame):
+        os.makedirs(PHOTO_DIR, exist_ok=True)
+        name = datetime.datetime.now().strftime("photo_%Y%m%d_%H%M%S.jpg")
+        ok, buf = cv2.imencode(".jpg", frame)       # cv2.imwrite không ghi được đường dẫn có dấu
+        if ok:
+            with open(os.path.join(PHOTO_DIR, name), "wb") as f:
+                f.write(buf.tobytes())
+        self.chat.append(("bin", t("photo_saved", f=f"captures/{name}")))
+
+    def reset_mode(self, voice=False):
+        summary = self.mode.summary()
+        if summary:
+            self.history.append(summary)
         self.mode.reset()
-        self.say(t("reset_done"), "priority")
+        self.bot.reset()
+        self.say(t("reset_done"), "priority", voice)
 
-    def calibrate(self):
-        if self.mode.calibrate(self.last_pose):
-            self.say(t("calib_ok"), "priority")
-        else:
-            self.say(t("calib_fail"), "priority")
+    # ------------------------------------------------------------ robot
+    def control_robot(self, pose):
+        """Robot bắt chước tư thế cơ thể + hình dạng bàn tay, ĐÚNG BÊN như người thật:
+        tay trái của bạn <-> tay trái robot, quay đầu sang trái <-> robot quay sang trái của nó."""
+        if self.paused:
+            return
+        self._last_pose = pose
+        sides = {"left": (None, None), "right": (None, None)}
+        for hand in self.hands:
+            sides[hand.real_side] = (hand.curls, hand.frame(unmirror=True))
+        for side, (curls, rot) in sides.items():
+            self.sim.set_hand(side, curls, rot)
+        self.sim.mimic(None if pose is None else pose.unmirrored(self._frame_w))
+
+    def _gesture_side(self, gesture):
+        """Tay robot dùng để đáp lại: ĐÚNG tay người vừa dùng (bạn vẫy tay trái -> robot vẫy tay trái của nó)."""
+        if gesture == "wave":
+            if self.mode.wave_x is not None:            # vẫy tính từ bàn tay: chọn theo vị trí trên ảnh
+                pose = self._last_pose
+                if pose is not None and pose.visible(L_SHOULDER, R_SHOULDER, min_vis=0.5):
+                    mid = (pose.points[L_SHOULDER][0] + pose.points[R_SHOULDER][0]) / 2
+                elif pose is not None and pose.visible(NOSE, min_vis=0.5):
+                    mid = pose.points[NOSE][0]
+                else:
+                    return "right"
+                # ảnh đã lật gương: tay ở nửa trái màn hình là tay TRÁI thật của bạn
+                return "left" if self.mode.wave_x < mid else "right"
+            # điểm khung xương "left" (L_WRIST) trên ảnh lật gương là tay PHẢI thật của bạn
+            return "right" if self.mode.body.side == "left" else "left"
+        best = max(self.hands, key=lambda h: h.score, default=None)
+        return best.real_side if best is not None else "right"
+
+    @staticmethod
+    def _robot_side(hand, pose):
+        """Bàn tay này là tay trái hay phải THẬT của người (= tay robot tương ứng) — xét theo VỊ TRÍ so với
+        khung xương, không theo nhãn của MediaPipe (hay sai). Ảnh đã lật gương nên điểm 15 "L_WRIST"
+        (bên phải ảnh) là tay PHẢI thật."""
+        wx, wy = hand.points[0]
+        if pose is not None and pose.visible(L_WRIST, R_WRIST, min_vis=0.2):
+            dl = math.hypot(wx - pose.points[L_WRIST][0], wy - pose.points[L_WRIST][1])
+            dr = math.hypot(wx - pose.points[R_WRIST][0], wy - pose.points[R_WRIST][1])
+            return "right" if dl <= dr else "left"
+        if pose is not None and pose.visible(L_SHOULDER, R_SHOULDER, min_vis=0.5):
+            mid = (pose.points[L_SHOULDER][0] + pose.points[R_SHOULDER][0]) / 2
+            return "right" if wx >= mid else "left"
+        # nhãn của MediaPipe trên ảnh đã lật thường bị NGƯỢC (đã kiểm tra trên ảnh thật của bạn)
+        return "left" if hand.side == "Right" else "right"
 
     def summary_text(self):
         items = list(self.history)
@@ -160,47 +256,108 @@ class App:
         return t("summary", items=", ".join(items), m=minutes)
 
     # ------------------------------------------------------------ lệnh nói
+    def ask(self, func, *args):
+        """Chạy câu hỏi cần tra mạng ở luồng nền để video không bị đứng."""
+        def run():
+            answer = func(*args)
+            if answer:
+                self.say(answer, "priority", voice=True)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _ai_context(self):
+        """Robot đang thấy gì — gửi kèm câu hỏi để AI trả lời có bối cảnh."""
+        parts = []
+        if self.mode.current:
+            parts.append(f"cử chỉ đang thấy: {t('g_' + self.mode.current)}")
+        if self.sim.status == "mimic":
+            parts.append("người dùng đang đứng trước camera")
+        else:
+            parts.append("chưa thấy người dùng trong camera")
+        return "; ".join(parts)
+
+    def ask_ai(self, text, fallback):
+        """Hỏi mô hình AI ở luồng nền; lỗi thì dùng cách trả lời cũ (fallback)."""
+        context = self._ai_context()
+
+        def run():
+            answer, err = self.bot.reply(text, context)
+            if answer:
+                self.say(answer, "priority", voice=True)
+                return
+            if err in ("auth", "credit") and not self._ai_warned:
+                self._ai_warned = True
+                self.say(t("ai_no_key" if err == "auth" else "ai_credit"), "priority", voice=True)
+            elif err == "refusal":
+                self.say(t("ai_refusal"), "priority", voice=True)
+                return
+            elif err in ("network", "busy"):
+                self.say(t("ai_busy" if err == "busy" else "web_error"), "priority", voice=True)
+                return
+            if fallback:
+                answer = fallback()
+                if answer:
+                    self.say(answer, "priority", voice=True)
+        threading.Thread(target=run, daemon=True).start()
+
     def handle_text(self, text):
         print(f"[You] {text}")
+        self._last_user_text = time.time()
+        self.chat.append(("you", text))
         cmd, arg = parse(text)
+        if cmd == "hello" and len(text.split()) > 5:
+            cmd = None                  # "Bin kể chuyện cười đi" là trò chuyện, không chỉ là lời chào
+        if cmd not in ALWAYS_COMMAND and is_question(text):
+            cmd = "question"            # vd. "Việt Nam có bao nhiêu tỉnh" là câu hỏi, không phải lệnh
         m = self.mode
-        if cmd == "posture":
-            self.say(m.hint, "priority")
+        if self.bot.available and (cmd == "question" or cmd is None):
+            # trò chuyện tự do / câu hỏi -> mô hình AI (lỗi thì tra Wikipedia như cũ)
+            if cmd == "question" or assistant.looks_like_question(text):
+                self.ask_ai(text, lambda: assistant.wiki_answer(text))
+            else:
+                self.ask_ai(text, lambda: t("unknown"))
+        elif cmd == "question" or (cmd is None and assistant.looks_like_question(text)):
+            self.say(t("thinking"), "priority")          # chỉ hiện chữ
+            self.ask(assistant.wiki_answer, text)
+        elif cmd == "date":
+            self.say(assistant.today_answer(), "priority", voice=True)
+        elif cmd == "weather":
+            self.ask(assistant.weather_answer)
+        elif cmd == "gesture":
+            self.say(t("hint_gesture"), "priority", voice=True)
         elif cmd == "translate_on":
-            self.set_translation(True)
+            self.set_translation(True, voice=True)
         elif cmd == "translate_off":
-            self.set_translation(False)
+            self.set_translation(False, voice=True)
         elif cmd == "lang_en":
-            self.set_language("en")
+            self.set_language("en", voice=True)
         elif cmd == "lang_vi":
-            self.set_language("vi")
+            self.set_language("vi", voice=True)
         elif cmd == "count":
-            self.say(t("count_posture", p=round(m.good_ratio * 100), n=m.count), "priority")
+            self.say(t("count_gestures", n=m.total, detail=m.summary()), "priority", voice=True)
         elif cmd == "reset":
-            self.reset_mode()
+            self.reset_mode(voice=True)
         elif cmd == "pause":
             self.paused = True
-            self.say(t("paused"), "priority")
+            self.say(t("paused"), "priority", voice=True)
         elif cmd == "resume":
             self.paused = False
-            self.say(t("resumed"), "priority")
-        elif cmd == "calibrate":
-            self.calibrate()
+            self.say(t("resumed"), "priority", voice=True)
         elif cmd == "summary":
-            self.say(self.summary_text(), "priority")
+            self.say(self.summary_text(), "priority", voice=True)
         elif cmd == "time":
             now = datetime.datetime.now()
             minutes = int((time.time() - self.session_start) // 60)
-            self.say(t("time_now", h=now.hour, mi=now.minute, m=minutes), "priority")
+            self.say(t("time_now", h=now.hour, mi=now.minute, m=minutes), "priority", voice=True)
         elif cmd == "help":
-            self.say(t("help"), "priority")
+            self.say(t("help"), "priority", voice=True)
         elif cmd == "hello":
-            self.say(f"{t('greeting')} {t('ask_what')}", "priority")
+            self.say(t("hello_reply"), "priority", voice=True)
         elif cmd == "quit":
+            self.say(t("goodbye"), "priority", voice=True)
             self.running = False
-        elif time.time() - self._last_unknown > 15:
+        elif time.time() - self._last_unknown > 3:
             self._last_unknown = time.time()
-            self.say(t("unknown"))
+            self.say(t("unknown"), voice=True)
 
     def handle_key(self, key):
         if ord("A") <= key <= ord("Z"):
@@ -209,8 +366,6 @@ class App:
             self.running = False
         elif key == ord("r"):
             self.reset_mode()
-        elif key == ord("c"):
-            self.calibrate()
         elif key == ord(" "):
             self.paused = not self.paused
         elif key == ord("s"):
@@ -230,70 +385,9 @@ class App:
 
     # ------------------------------------------------------------ vẽ
     def draw(self, frame, pose):
-        m, hud = self.mode, self.hud
-        h, w = frame.shape[:2]
-
-        # Khung xương: xanh khi ngồi đúng, đỏ khi sai tư thế
-        color = (100, 220, 80) if m.state == GOOD else (80, 80, 255) if m.state != "-" else (255, 255, 255)
-        draw_skeleton(frame, pose, color)
-
-        # Bảng thông tin bên trái
-        hud.panel(frame, 0, 0, 430, 200)
-        hud.text(m.name.upper(), (16, 8), 26, CYAN, bold=True)
-        c = GREEN if m.state == GOOD else RED if m.state != "-" else GRAY
-        hud.text(m.state_label, (16, 42), 44, c, bold=True)
-        view = t(f"view_{m.view}") if m.view != "-" else "-"
-        hud.text(f"{t('ui_view')}: {view}" + (f"  •  {t('ui_calibrated')}" if m.baseline else ""),
-                 (16, 104), 20, WHITE)
-        hud.text(f"{t('ui_good_ratio')}: {round(m.good_ratio * 100)}%   •   {t('ui_reminded', n=m.count)}",
-                 (16, 132), 20, WHITE)
-        detail = "   ".join(f"{t(k)}: {v:.0f}°" if k != "m_head" else f"{t(k)}: {v:.2f}"
-                           for k, v in m.metrics.items() if v is not None)
-        hud.text(detail, (16, 162), 18, GRAY)
-
-        # Trạng thái hệ thống bên phải
-        hud.panel(frame, w - 330, 0, w, 176)
-        hud.text(f"{t('ui_lang')}: {lang_info()['label']}", (w - 315, 10), 20, CYAN)
-        hud.text(f"{t('ui_voice')}: {t(self.speaker.status)}", (w - 315, 38), 20,
-                 GREEN if self.speaker.status == "s_on" else RED)
-        hud.text(f"{t('ui_mic')}: {t(self.listener.status)}", (w - 315, 66), 20,
-                 GREEN if self.listener.status == "s_listening" else RED)
-        tr_on = self._tr_wanted
-        tr_status = self.interpreter.status if tr_on else "idle"
-        hud.text(f"{t('ui_translate')}: {t('tr_st_' + tr_status)}", (w - 315, 94), 20,
-                 GREEN if tr_on else GRAY)
-        hud.text(f"FPS: {self._fps:.0f}", (w - 315, 122), 20, WHITE)
-        if self.paused:
-            hud.text(t("ui_paused"), (w - 315, 146), 22, YELLOW, bold=True)
-
-        # Khung phiên dịch: câu gốc (ngôn ngữ bất kỳ) + bản dịch
-        if tr_on:
-            y0 = h - 125 - 230
-            hud.panel(frame, 0, y0, w, h - 125, (40, 25, 10), 0.75)
-            hud.text(t("ui_tr_title"), (16, y0 + 8), 22, CYAN, bold=True)
-            tr = self.translation
-            if tr:
-                hud.text(t("ui_tr_detected", lname=lang_name(tr["src"])), (16, y0 + 40), 18, GRAY)
-                for i, line in enumerate(hud.wrap(tr["text"], w - 40, 24, max_lines=2)):
-                    hud.text(line, (16, y0 + 62 + i * 30), 24, WHITE)
-                hud.text(t("ui_tr_result", lname=lang_name(get_lang())), (16, y0 + 124), 18, GRAY)
-                for i, line in enumerate(hud.wrap(tr["translated"], w - 40, 28, bold=True, max_lines=2)):
-                    hud.text(line, (16, y0 + 146 + i * 36), 28, YELLOW, bold=True)
-            else:
-                hud.text(t("ui_tr_hint"), (16, y0 + 70), 26, GRAY)
-
-        # Thanh dưới: nhận xét + hội thoại + phím tắt
-        hud.panel(frame, 0, h - 125, w, h, alpha=0.65)
-        fb = t("cam_dark") if self.camera_dark else (m.feedback or (t("ui_no_person") if pose is None else ""))
-        fb = hud.wrap(fb, w - 32, 28, bold=True, max_lines=1)[0] if fb else ""
-        fb_color = RED if self.camera_dark else GREEN if m.fb_key == "fb_posture_good" else YELLOW
-        hud.text(fb, (16, h - 118), 28, fb_color, bold=True)
-        you = f"{t('ui_you')}: "
-        hud.text(you, (16, h - 78), 18, GRAY)   # vẽ riêng vì câu nói có thể là chữ Nhật/Hàn...
-        hud.text(self.listener.last_heard[:120], (16 + hud.text_width(you, 18), h - 78), 18, GRAY)
-        hud.text(f"Bin: {self.last_said}"[:140], (16, h - 54), 18, CYAN)
-        hud.text(t("ui_keys"), (16, h - 26), 15, GRAY)
-        hud.flush(frame)
+        draw_skeleton(frame, pose, (200, 200, 200))
+        draw_hands(frame, self.hands)
+        return self.ui.render(self, frame, self.sim_rgb)
 
     # ------------------------------------------------------------ vòng lặp chính
     def run(self):
@@ -314,12 +408,12 @@ class App:
         if not a.no_mic:
             self.listener.start()
         if not a.no_display:
-            cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+            cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
         self.say(t("greeting"), "priority")
         if not a.no_translate:
             self.set_translation(True)       # mở lên là phiên dịch ngay: nói ngoại ngữ -> dịch sang tiếng Việt
         else:
-            self.say(self.mode.hint, "priority")
+            self.say(t("hint_gesture"), "priority")
 
         writer = None
         frame_idx, t0, tick = 0, time.time(), time.time()
@@ -342,12 +436,26 @@ class App:
 
             ts_ms = (time.time() - t0) * 1000 if is_cam else frame_idx * 1000 / fps_src
             now = time.time() if is_cam else t0 + ts_ms / 1000
-            pose = self.detector.process(frame, ts_ms)
+            pose_job = self._pool.submit(self.detector.process, frame, ts_ms)
+            hand_job = self._pool.submit(self.gesture_detector.process, frame, ts_ms)
+            # trong lúc chờ nhận diện: chạy mô phỏng + dựng hình robot (OpenGL ở luồng chính)
+            self.sim.step(min(0.1, max(0.01, time.time() - tick)))
+            self.sim_rgb = self.sim.render()
+            self._frame_w = frame.shape[1]
+            self.hands = hand_job.result()
+            pose = pose_job.result()
+            for h in self.hands:                 # tay trái/phải THẬT (theo vị trí), dùng cho robot + hiển thị
+                h.real_side = self._robot_side(h, pose)
+                h.side = "Left" if h.real_side == "left" else "Right"
             self.last_pose = pose
+            if self._photo_pending:
+                self._photo_pending = False
+                self.take_photo(frame)
 
             if not self.paused:
-                for kind, text in self.mode.update(pose, now):
-                    self.say(text, kind)
+                for gesture, text, anim, action in self.mode.update(self.hands, pose, now, frame.shape[0]):
+                    self.on_gesture(gesture, text, anim, action)
+            self.control_robot(pose)
 
             # Camera trả về hình đen (bị che / bị tắt / ứng dụng khác chiếm)
             if is_cam and cv2.resize(frame, (32, 18)).mean() < 6:
@@ -362,7 +470,7 @@ class App:
             # Nhắc khi không thấy người quá lâu
             if self.camera_dark:
                 self._absent_since = None
-            elif pose is None and not self.paused:
+            elif pose is None and not self.hands and not self.paused:
                 self._absent_since = self._absent_since or time.time()
                 if time.time() - self._absent_since > 6 and time.time() - self._last_absent_warn > 25:
                     self._last_absent_warn = time.time()
@@ -377,21 +485,19 @@ class App:
             tick = time.time()
             self._fps = 0.9 * self._fps + 0.1 * (1 / dt if dt > 0 else 0)
 
+            screen = None
             if not a.no_display or a.save:
-                self.draw(frame, pose)
+                screen = self.draw(frame, pose)
             if a.save:
                 if writer is None:
                     os.makedirs(os.path.dirname(os.path.abspath(a.save)) or ".", exist_ok=True)
                     writer = cv2.VideoWriter(a.save, cv2.VideoWriter_fourcc(*"mp4v"),
-                                             fps_src if not is_cam else 20, (frame.shape[1], frame.shape[0]))
-                writer.write(frame)
+                                             fps_src if not is_cam else 20, (UI_W, UI_H))
+                writer.write(screen)
             if not a.no_display:
-                if frame_idx == 1 or (self.paused and last_frame is None):
-                    # Thu nhỏ cửa sổ cho vừa màn hình (video dọc có thể rất cao)
-                    fh, fw = frame.shape[:2]
-                    k = min(1.0, 900 / fh, 1600 / fw)
-                    cv2.resizeWindow(WINDOW, int(fw * k), int(fh * k))
-                cv2.imshow(WINDOW, frame)
+                if frame_idx == 1:
+                    cv2.resizeWindow(WINDOW, UI_W, UI_H)
+                cv2.imshow(WINDOW, screen)
                 key = cv2.waitKey(1) & 0xFF
                 if key != 255:
                     self.handle_key(key)
@@ -401,7 +507,6 @@ class App:
                 break
 
         # Kết thúc
-        self.record_current()
         self.say(f"{self.summary_text()} {t('goodbye')}", "priority")
         self.listener.stop()
         cap.release()
@@ -411,11 +516,14 @@ class App:
         self.speaker.wait_until_done(timeout=12)
         self.speaker.close()
         self.detector.close()
+        self.gesture_detector.close()
+        self._pool.shutdown()
+        self.sim.close()
         print(f"Log: {LOG_PATH}")
 
 
 def main():
-    p = argparse.ArgumentParser(description="Smart Trainer: theo dõi tư thế + trợ lý giọng nói + phiên dịch (vi/en)")
+    p = argparse.ArgumentParser(description="Robo-AI: cánh tay robot 3D làm theo cử chỉ + phiên dịch + hỏi đáp bằng giọng nói (vi/en)")
     p.add_argument("--source", default="0", help="0 = webcam (1, 2... cho camera khác) hoặc đường dẫn file video")
     p.add_argument("--lang", default="vi", choices=list(LANGS), help="Ngôn ngữ: vi (mặc định) hoặc en")
     p.add_argument("--no-translate", action="store_true",
@@ -426,6 +534,7 @@ def main():
     p.add_argument("--width", type=int, default=1280, help="Chiều rộng khung hình xử lý/hiển thị")
     p.add_argument("--no-voice", action="store_true", help="Tắt giọng nói")
     p.add_argument("--no-mic", action="store_true", help="Tắt nhận lệnh bằng giọng nói")
+    p.add_argument("--no-ai", action="store_true", help="Không dùng mô hình AI (Claude) để trò chuyện")
     p.add_argument("--save", default=None, help="Lưu video kết quả ra file .mp4")
     p.add_argument("--no-display", action="store_true", help="Không mở cửa sổ (dùng để kiểm thử)")
     p.add_argument("--max-frames", type=int, default=0, help="Dừng sau N khung hình (kiểm thử)")

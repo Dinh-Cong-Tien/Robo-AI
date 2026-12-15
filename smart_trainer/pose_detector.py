@@ -3,15 +3,18 @@
 Code gốc của repo dùng `mp.solutions.pose`, API này đã bị gỡ khỏi các bản
 mediapipe mới, nên module này viết lại bằng `mediapipe.tasks`.
 """
+import math
 import os
 import tempfile
 
 import cv2
 import mediapipe as mp
+import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 
 # Chỉ số 33 điểm khớp của MediaPipe Pose
 NOSE = 0
+L_EYE, R_EYE = 2, 5
 L_EAR, R_EAR = 7, 8
 L_SHOULDER, R_SHOULDER = 11, 12
 L_ELBOW, R_ELBOW = 13, 14
@@ -31,13 +34,80 @@ SIDES = {
 CONNECTIONS = [(c.start, c.end) for c in vision.PoseLandmarksConnections.POSE_LANDMARKS]
 
 
+class OneEuro:
+    """Bộ lọc One Euro (Casiez 2012): chống rung khi đứng yên nhưng vẫn bám nhanh khi chuyển động nhanh."""
+
+    def __init__(self, min_cutoff=1.0, beta=0.5, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        tau = 1.0 / (2 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t):
+        x = np.asarray(x, dtype=float)
+        if self.x is None or t - self.t > 0.5:        # mất dấu lâu -> khởi động lại
+            self.x, self.dx, self.t = x, np.zeros_like(x), t
+            return x
+        dt = max(t - self.t, 1e-3)
+        dx = (x - self.x) / dt
+        self.dx = self.dx + self._alpha(self.d_cutoff, dt) * (dx - self.dx)
+        cutoff = self.min_cutoff + self.beta * np.abs(self.dx)
+        self.x = self.x + self._alpha(cutoff, dt) * (x - self.x)
+        self.t = t
+        return self.x
+
+
+def head_angles(pose):
+    """Góc đầu (yaw quay trái/phải, pitch cúi(+)/ngẩng(-), roll nghiêng) tính từ mũi, mắt, tai (toạ độ 3D),
+    trong hệ toạ độ robot quay mặt về người xem (như soi gương). Trả về None nếu không thấy rõ mặt."""
+    if pose is None or pose.world is None or not pose.visible(NOSE, L_EYE, R_EYE, min_vis=0.6):
+        return None
+    w = pose.world
+
+    def r(i):                                           # MediaPipe -> hệ robot (x ra người xem, y phải màn hình, z lên)
+        x, y, z = w[i]
+        return np.array([-z, x, -y])
+    ears_ok = pose.visible(L_EAR, R_EAR, min_vis=0.3)
+    back = (r(L_EAR) + r(R_EAR)) / 2 if ears_ok else (r(L_EYE) + r(R_EYE)) / 2 - np.array([0.06, 0, 0])
+    f = r(NOSE) - back
+    yaw = math.atan2(f[1], f[0])
+    pitch = math.atan2(-f[2], math.hypot(f[0], f[1]))
+    e = r(L_EYE) - r(R_EYE)
+    roll = math.atan2(e[2], math.hypot(e[0], e[1]))
+    return yaw, pitch, roll
+
+
+# Cặp điểm trái/phải của MediaPipe Pose (mắt, tai, miệng, vai, khuỷu, cổ tay, ngón, hông, gối, cổ chân, bàn chân)
+LR_PAIRS = [(1, 4), (2, 5), (3, 6), (7, 8), (9, 10), (11, 12), (13, 14), (15, 16), (17, 18), (19, 20),
+            (21, 22), (23, 24), (25, 26), (27, 28), (29, 30), (31, 32)]
+_SWAP = {}
+for _a, _b in LR_PAIRS:
+    _SWAP[_a], _SWAP[_b] = _b, _a
+
+
 class Pose:
     """Kết quả cho một người: toạ độ pixel + độ tin cậy (visibility) mỗi khớp."""
 
-    def __init__(self, landmarks, width, height):
+    def __init__(self, landmarks, width, height, world=None):
         self.points = {i: (lm.x * width, lm.y * height) for i, lm in enumerate(landmarks)}
+        # Toạ độ 3D thật (mét, gốc ở giữa hông): x sang phải ảnh, y xuống dưới, z ra xa camera
+        self.world = {i: (lm.x, lm.y, lm.z) for i, lm in enumerate(world)} if world else None
         self.vis = {i: (lm.visibility if lm.visibility is not None else 1.0)
                     for i, lm in enumerate(landmarks)}
+
+    def unmirrored(self, width):
+        """Bản "bỏ lật gương": ảnh webcam đã lật nên MediaPipe gọi tay PHẢI thật của người là "trái".
+        Đổi lại nhãn trái/phải và lật trục x để L_WRIST... đúng là tay TRÁI thật của người."""
+        p = Pose.__new__(Pose)
+        p.points = {i: (width - self.points[_SWAP.get(i, i)][0], self.points[_SWAP.get(i, i)][1])
+                    for i in self.points}
+        p.vis = {i: self.vis[_SWAP.get(i, i)] for i in self.vis}
+        p.world = None if self.world is None else {
+            i: (-self.world[_SWAP.get(i, i)][0],) + tuple(self.world[_SWAP.get(i, i)][1:]) for i in self.world}
+        return p
 
     def get(self, idx, min_vis=0.5):
         return self.points[idx] if self.vis.get(idx, 0) >= min_vis else None
@@ -82,6 +152,8 @@ class PoseDetector:
         finally:
             os.chdir(cwd)
         self._last_ts = -1
+        self._f_img = OneEuro(min_cutoff=1.5, beta=0.02)   # toạ độ pixel
+        self._f_world = OneEuro(min_cutoff=1.2, beta=2.0)   # toạ độ 3D (mét)
 
     def process(self, frame_bgr, timestamp_ms):
         """Nhận diện tư thế. Trả về Pose của người đầu tiên, hoặc None."""
@@ -93,7 +165,17 @@ class PoseDetector:
         if not result.pose_landmarks:
             return None
         h, w = frame_bgr.shape[:2]
-        return Pose(result.pose_landmarks[0], w, h)
+        world = result.pose_world_landmarks[0] if result.pose_world_landmarks else None
+        pose = Pose(result.pose_landmarks[0], w, h, world)
+        # Lọc chống rung theo thời gian
+        t = ts / 1000.0
+        n = len(pose.points)
+        img = self._f_img(np.array([pose.points[i] for i in range(n)]), t)
+        pose.points = {i: (float(img[i, 0]), float(img[i, 1])) for i in range(n)}
+        if pose.world:
+            wd = self._f_world(np.array([pose.world[i] for i in range(n)]), t)
+            pose.world = {i: tuple(map(float, wd[i])) for i in range(n)}
+        return pose
 
     def close(self):
         self.landmarker.close()

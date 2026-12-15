@@ -1,3 +1,6 @@
 .venv/
 __pycache__/
 smart_trainer/logs/
+smart_trainer/captures/
+.env
+*api_key*

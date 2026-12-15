@@ -89,7 +89,7 @@ class Interpreter:
                 on_ready(ok)
         threading.Thread(target=run, daemon=True).start()
 
-    def process(self, audio):
+    def process(self, audio, on_heard=None):
         """audio: speech_recognition.AudioData. Trả về sự kiện cho ứng dụng:
             ("text", câu)              nếu người dùng nói đúng ngôn ngữ của ứng dụng (coi như lệnh)
             ("translation", {...})     nếu nói ngôn ngữ khác
@@ -108,12 +108,17 @@ class Interpreter:
                 text = "".join(s.text for s in segments).strip()
             finally:
                 self.status = "ready"
-        if len(text) < 2 or any(h.lower() in text.lower() for h in HALLUCINATIONS):
+        letters = sum(c.isalnum() for c in text)
+        if letters < 3 or any(h.lower() in text.lower() for h in HALLUCINATIONS):
             return None
+        if info.language != get_lang() and info.language_probability < 0.55:
+            return None             # không chắc là ngôn ngữ gì -> thường là tiếng ồn, bỏ qua
         src = info.language
         target = get_lang()
         if src == target:
             return ("text", text)
+        if on_heard:
+            on_heard(src, text)     # hiện câu gốc lên màn hình ngay, trước khi dịch xong
         try:
             translated, _ = translate_text(text, target, source=src)
         except Exception as e:

@@ -1,4 +1,5 @@
 mediapipe>=0.10.14
+mujoco>=3.1
 opencv-python
 numpy
 pillow
@@ -9,3 +10,4 @@ pyaudio
 faster-whisper
 deep-translator
 requests
+anthropic
