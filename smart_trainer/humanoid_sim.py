@@ -13,6 +13,7 @@
 """
 import math
 import os
+from collections import deque
 import xml.etree.ElementTree as ET
 
 import mujoco
@@ -129,8 +130,8 @@ def _replace_hands(xml):
     for mesh in list(asset.findall("mesh")):
         if "_hand_" in mesh.get("file", ""):
             asset.remove(mesh)
-    ET.SubElement(asset, "material", name="hand_dark", rgba="0.16 0.17 0.2 1", specular="0.4")
-    ET.SubElement(asset, "material", name="hand_pad", rgba="0.3 0.32 0.36 1")
+    ET.SubElement(asset, "material", name="hand_dark", rgba="1 0.72 0.82 1", specular="0.4")
+    ET.SubElement(asset, "material", name="hand_pad", rgba="0.68 0.75 1 1")
     for side in ("left", "right"):
         wrist = next(b for b in root.iter("body") if b.get("name") == f"{side}_wrist_yaw_link")
         for child in list(wrist):
@@ -146,7 +147,7 @@ def _replace_hands(xml):
     # Đầu: tách khỏi thân, gắn vào 3 khớp cổ (quay, cúi/ngẩng, nghiêng) + đôi mắt phát sáng
     torso = next(b for b in root.iter("body") if b.get("name") == "torso_link")
     for child in list(torso):
-        if child.tag == "geom" and child.get("mesh") == "head_link":
+        if child.tag == "geom" and child.get("mesh") in ("head_link", "logo_link"):   # bỏ đầu gốc + logo hãng
             torso.remove(child)
     torso.append(ET.fromstring(
         f'<body name="head" pos="0 0 {NECK_Z}">'
@@ -154,16 +155,55 @@ def _replace_hands(xml):
         '<joint name="neck_yaw" axis="0 0 1" range="-1.3 1.3"/>'
         '<joint name="neck_pitch" axis="0 1 0" range="-0.7 0.8"/>'
         '<joint name="neck_roll" axis="1 0 0" range="-0.6 0.6"/>'
-        f'<geom pos="0.0039635 0 {-0.044 - NECK_Z}" class="visual" material="black" mesh="head_link"/>'
-        '<geom type="capsule" fromto="0.071 0.016 0.095 0.071 0.042 0.093" size="0.0075" material="eye" class="visual"/>'
-        '<geom type="capsule" fromto="0.071 -0.016 0.095 0.071 -0.042 0.093" size="0.0075" material="eye" class="visual"/>'
+        + CUTE_HEAD +
         '</body>'))
-    ET.SubElement(asset, "material", name="eye", rgba="0.3 0.85 1 1", emission="1")
+    torso.append(ET.fromstring(CUTE_CHEST))
+    for name, rgba, extra in CUTE_MATERIALS:
+        ET.SubElement(asset, "material", name=name, rgba=rgba, **extra)
     for tag in ("keyframe", "sensor"):
         el = root.find(tag)
         if el is not None:
             root.remove(el)
     return ET.tostring(root, encoding="unicode")
+
+
+# ---- Ngoại hình "Bin": robot linh vật kiểu chibi (đầu tròn to, mắt to phát sáng, má hồng, ăng-ten) ----
+# Chỉ thay phần nhìn thấy; khung xương / khớp G1 giữ nguyên nên độ chính xác bắt chước không đổi.
+CUTE_MATERIALS = [
+    ("shell", "0.97 0.97 0.99 1", {"specular": "0.5", "shininess": "0.7"}),     # vỏ trắng sữa
+    ("visor", "0.10 0.11 0.20 1", {"specular": "0.9", "shininess": "0.95"}),   # mặt kính tối
+    ("eye", "0.45 0.92 1 1", {"emission": "1"}),                               # mắt xanh phát sáng
+    ("eye_hi", "1 1 1 1", {"emission": "1"}),                                  # đốm sáng trong mắt
+    ("cheek", "1 0.55 0.68 1", {"emission": "0.35"}),                          # má hồng
+    ("mouth", "1 0.6 0.75 1", {"emission": "0.8"}),
+    ("accent", "1 0.72 0.82 1", {"specular": "0.4"}),                          # hồng pastel
+    ("accent2", "0.66 0.74 1 1", {"specular": "0.4"}),                         # xanh lavender
+]
+CUTE_HEAD = (
+    '<geom type="ellipsoid" size="0.118 0.128 0.112" pos="0.005 0 0.105" material="shell" class="visual"/>'
+    # mặt kính: elip đồng tâm với vỏ, nhô ra phía trước -> viền mặt là một hình bầu dục gọn
+    '<geom type="ellipsoid" size="0.138 0.106 0.086" pos="0.005 0 0.1" material="visor" class="visual"/>'
+    '<geom name="eye_l" type="ellipsoid" size="0.01 0.022 0.03" pos="0.13 0.038 0.108" material="eye" class="visual"/>'
+    '<geom name="eye_r" type="ellipsoid" size="0.01 0.022 0.03" pos="0.13 -0.038 0.108" material="eye" class="visual"/>'
+    '<geom name="eyehi_l" type="sphere" size="0.007" pos="0.138 0.046 0.12" material="eye_hi" class="visual"/>'
+    '<geom name="eyehi_r" type="sphere" size="0.007" pos="0.138 -0.030 0.12" material="eye_hi" class="visual"/>'
+    '<geom type="ellipsoid" size="0.006 0.016 0.01" pos="0.1 0.071 0.07" material="cheek" class="visual"/>'
+    '<geom type="ellipsoid" size="0.006 0.016 0.01" pos="0.1 -0.071 0.07" material="cheek" class="visual"/>'
+    '<geom name="mouth" type="ellipsoid" size="0.006 0.013 0.0035" pos="0.131 0 0.072" material="mouth" class="visual"/>'
+    # tai tròn hai bên + ăng-ten có quả cầu hồng
+    '<geom type="cylinder" size="0.034 0.012" pos="0 0.128 0.105" euler="1.5708 0 0" material="accent2" class="visual"/>'
+    '<geom type="cylinder" size="0.034 0.012" pos="0 -0.128 0.105" euler="1.5708 0 0" material="accent2" class="visual"/>'
+    '<geom type="capsule" fromto="0 0 0.21 0.012 0 0.265" size="0.005" material="accent2" class="visual"/>'
+    '<geom type="sphere" size="0.019" pos="0.013 0 0.272" material="accent" class="visual"/>'
+)
+CUTE_CHEST = (
+    '<body name="chest_badge" pos="0.083 0 0.215">'
+    '<geom type="cylinder" size="0.034 0.006" euler="0 1.5708 0" material="shell" class="visual"/>'
+    # trái tim nhỏ phát sáng: 2 quả cầu + 1 khối vuông xoay 45°
+    '<geom type="sphere" size="0.012" pos="0.004 0.0095 0.005" material="cheek" class="visual"/>'
+    '<geom type="sphere" size="0.012" pos="0.004 -0.0095 0.005" material="cheek" class="visual"/>'
+    '<geom type="box" size="0.008 0.0125 0.0125" pos="0.004 0 -0.006" euler="0.7854 0 0" material="cheek" class="visual"/>'
+    '</body>')
 
 
 def to_robot(p):
@@ -187,20 +227,24 @@ def build_model():
             continue
         with open(os.path.join(adir, name), "rb") as f:
             assets[name] = f.read()
-    xml = _replace_hands(xml.replace('meshdir="assets"', ""))
     xml = xml.replace('<material name="metal" rgba="0.7 0.7 0.7 1"/>',
-                      '<material name="metal" rgba="0.78 0.8 0.84 1" specular="0.6" shininess="0.6"/>')
+                      '<material name="metal" rgba="0.96 0.96 0.98 1" specular="0.5" shininess="0.7"/>')
+    xml = xml.replace('<material name="black" rgba="0.2 0.2 0.2 1"/>',
+                      '<material name="black" rgba="0.68 0.75 1 1" specular="0.4"/>')     # khớp: lavender
+    xml = _replace_hands(xml.replace('meshdir="assets"', ""))
     scene = """
   <visual>
     <global offwidth="1600" offheight="1000"/>
-    <headlight diffuse="0.55 0.55 0.55" ambient="0.3 0.3 0.33" specular="0.3 0.3 0.3"/>
+    <headlight diffuse="0.55 0.55 0.55" ambient="0.36 0.35 0.4" specular="0.3 0.3 0.3"/>
+    <map fogstart="1.5" fogend="9" haze="0.6"/>
+    <rgba fog="0.84 0.8 0.94 1" haze="0.95 0.88 0.95 1"/>
   </visual>
   <asset>
-    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.55 0.66 0.8" rgb2="0.12 0.15 0.22" width="512" height="512"/>
-    <texture name="floor" type="2d" builtin="checker" mark="edge" rgb1="0.24 0.3 0.38" rgb2="0.18 0.23 0.3"
-             markrgb="0.55 0.6 0.7" width="300" height="300"/>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.98 0.86 0.92" rgb2="0.62 0.68 0.92" width="512" height="512"/>
+    <texture name="floor" type="2d" builtin="checker" mark="edge" rgb1="0.86 0.84 0.95" rgb2="0.8 0.78 0.91"
+             markrgb="0.97 0.95 1" width="300" height="300"/>
     <material name="floor" texture="floor" texuniform="true" texrepeat="4 4"/>
-    <material name="stage" rgba="0.12 0.14 0.18 1"/>
+    <material name="stage" rgba="1 0.8 0.88 1"/>
   </asset>
   <worldbody>
     <light pos="2 1 3.5" dir="-0.5 -0.2 -1" diffuse="0.6 0.6 0.6" castshadow="false"/>
@@ -210,6 +254,23 @@ def build_model():
 """
     xml = xml.replace("<worldbody>", scene, 1)
     return mujoco.MjModel.from_xml_string(xml, assets)
+
+
+def _rot_error(cur, want):
+    """Vector góc-trục (radian) xoay cur -> want, trong hệ thế giới. Đúng cả khi lệch gần 180°
+    (công thức tích có hướng cũ cho ra 0 ở 180° nên bàn tay bị kẹt úp ngược)."""
+    R = want @ cur.T
+    c = np.clip((np.trace(R) - 1) / 2, -1.0, 1.0)
+    angle = math.acos(c)
+    if angle < 1e-6:
+        return np.zeros(3)
+    if angle < math.pi - 1e-3:
+        axis = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(angle))
+    else:
+        B = (R + np.eye(3)) / 2
+        k = int(np.argmax(np.diag(B)))
+        axis = B[:, k] / math.sqrt(max(B[k, k], 1e-9))
+    return axis * angle
 
 
 def _smooth(x):
@@ -336,6 +397,50 @@ def _namaste(t, s):
                        "left_ankle_pitch_joint": 0.25 * b, "right_ankle_pitch_joint": 0.25 * b}}
 
 
+def _clap(t, s):
+    k = 0.5 + 0.5 * math.sin(2 * math.pi * 2.5 * t)          # 0 = hai tay chạm nhau, 1 = mở ra
+    return {"arms": {"left": ((0.4, 0.2, -0.9), (0.75, -0.85 + 0.5 * k, 0.3), ((0.7, -0.3, 0.6), (0, -1, 0)), OPEN),
+                     "right": ((0.4, -0.2, -0.9), (0.75, 0.85 - 0.5 * k, 0.3), ((0.7, 0.3, 0.6), (0, 1, 0)), OPEN)},
+            "joints": {"neck_pitch": -0.1}}
+
+
+def _heart(t, s):
+    return {"arms": {"left": ((0.1, 0.6, 0.8), (0.1, -0.85, 0.5), None, dict.fromkeys(FINGER_NAMES, 0.45)),
+                     "right": ((0.1, -0.6, 0.8), (0.1, 0.85, 0.5), None, dict.fromkeys(FINGER_NAMES, 0.45))},
+            "joints": {"neck_roll": 0.12 * math.sin(2 * math.pi * 1.0 * t)}}
+
+
+def _think(t, s):
+    return {"arms": {"main": ((0.35, s * 0.2, -0.9), (0.5, -s * 0.35, 0.8), ((0.3, -s * 0.3, 0.9), (0, -s, 0)),
+                              _curls(index=0.2, thumb=0.3))},
+            "joints": {"neck_roll": s * 0.25, "neck_pitch": -0.15, "neck_yaw": s * 0.2}}
+
+
+def _shrug(t, s):
+    return {"arms": {"left": ((0.2, 0.2, -1), (0.7, 0.55, 0.15), ((0.7, 0.55, 0.15), (0, 0, 1)), OPEN),
+                     "right": ((0.2, -0.2, -1), (0.7, -0.55, 0.15), ((0.7, -0.55, 0.15), (0, 0, 1)), OPEN)},
+            "joints": {"neck_roll": 0.25, "neck_pitch": -0.05}}
+
+
+def _peekaboo(t, s):
+    o = 0.35 if 1.2 < t < 1.9 else 0.0                      # che mắt rồi hé ra "ú òa"
+    return {"arms": {"left": ((0.45, 0.3, -0.8), (0.55, -0.75 + o, 0.6), ((0.2, -0.2, 1), (-1, 0, 0)), OPEN),
+                     "right": ((0.45, -0.3, -0.8), (0.55, 0.75 - o, 0.6), ((0.2, 0.2, 1), (-1, 0, 0)), OPEN)},
+            "joints": {"neck_pitch": 0.15}}
+
+
+def _hands_on_head(t, s):
+    return {"arms": {"left": ((0.05, 0.85, 0.5), (0.05, -1, 0.2), None, OPEN),
+                     "right": ((0.05, -0.85, 0.5), (0.05, 1, 0.2), None, OPEN)},
+            "joints": {"neck_yaw": 0.3 * math.sin(2 * math.pi * 1.2 * t)}}
+
+
+def _cross_arms(t, s):
+    return {"arms": {"left": ((0.35, 0.25, -0.9), (0.45, -0.9, 0.05), ((0.3, -0.9, 0.1), (0, 0, -1)), FIST),
+                     "right": ((0.35, -0.25, -0.9), (0.55, 0.85, 0.15), ((0.3, 0.9, 0.2), (0, 0, -1)), FIST)},
+            "joints": {"neck_pitch": -0.1, "neck_roll": -0.12}}
+
+
 # tên động tác -> (thời lượng giây, hàm tạo tư thế theo thời gian t và bên tay s)
 ANIMS = {
     "wave": (2.8, _wave), "thumbs_up": (2.4, _thumb(True)), "thumbs_down": (2.4, _thumb(False)),
@@ -344,6 +449,8 @@ ANIMS = {
     "point_up": (2.2, _point_up), "ok": (2.2, _ok), "call": (2.4, _call), "high_five": (2.0, _high_five),
     "fist_pump": (2.2, _fist_pump), "cheer": (2.6, _cheer), "nod": (1.8, _nod), "shake": (1.8, _shake),
     "bow": (2.8, _bow), "namaste": (3.0, _namaste),
+    "clap": (2.6, _clap), "heart": (2.8, _heart), "think": (2.8, _think), "shrug": (2.4, _shrug),
+    "peekaboo": (3.0, _peekaboo), "hands_on_head": (2.6, _hands_on_head), "cross_arms": (2.6, _cross_arms),
 }
 
 
@@ -392,6 +499,13 @@ class HumanoidSim:
         self.head = None                # (yaw, pitch, roll) của đầu người, để hiển thị
         self.hand_rot = {"left": None, "right": None}
         self.anim = None
+        self.hist = deque(maxlen=90)                   # (thời điểm, tư thế bắt chước, chi đang thấy) ~3-6 giây
+        self.talking = False                           # Bin đang nói -> đầu gật gù nhẹ
+        self.speaking = False                          # Bin đang nói -> miệng mấp máy (chỉ khuôn mặt)
+        gid = lambda n: mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, n)
+        self._face = {n: (gid(n), self.m.geom_size[gid(n)].copy())
+                      for n in ("eye_l", "eye_r", "eyehi_l", "eyehi_r", "mouth")}
+        self._next_blink = 3.0
         self._jacp = np.zeros((3, self.m.nv))
         # điểm xuất phát cho IK mỗi chi: (pitch, roll, yaw, gập khuỷu/gối)
         arm = [(-1.4, 0.2, 0.0, 0.2), (-1.4, 0.3, 1.3, 0.3), (-1.4, 0.3, -1.3, 0.3), (0.0, 1.4, 0.0, 0.2),
@@ -400,6 +514,42 @@ class HumanoidSim:
                       "left_leg": [(-0.2, 0.0, 0.0, 0.3), (-1.2, 0.1, 0.0, 1.8)],
                       "right_leg": [(-0.2, 0.0, 0.0, 0.3), (-1.2, -0.1, 0.0, 1.8)]}
         self._jacp2 = np.zeros((3, self.m.nv))
+        self._build_arm_library()
+
+    def _build_arm_library(self, n=1500):
+        """Thư viện tư thế tay dựng sẵn: lấy mẫu ngẫu nhiên góc vai + khuỷu trong giới hạn khớp, ghi lại hướng
+        cánh tay trên / cẳng tay (trong hệ thân robot). Khi bắt chước, IK xuất phát từ vài tư thế gần nhất trong
+        thư viện nên không bị kẹt ở nghiệm sai (trước đây lệch trung bình ~40°, nay vài độ)."""
+        rng = np.random.default_rng(7)
+        d = self.dik
+        self.arm_lib = {}
+        torso = self.body("torso_link")
+        for limb in LIMBS[:2]:
+            name, joints, b0, b1, b2, _ = limb
+            lo = np.array([self.jrange[j][0] for j in joints])
+            hi = np.array([self.jrange[j][1] for j in joints])
+            Q = rng.uniform(lo, hi, size=(n, len(joints)))
+            qids = [self.jq[j] for j in joints]
+            U, F = np.zeros((n, 3)), np.zeros((n, 3))
+            for k in range(n):
+                d.qpos[:] = self.rest
+                d.qpos[qids] = Q[k]
+                mujoco.mj_kinematics(self.m, d)
+                R = d.xmat[torso].reshape(3, 3)
+                p0, p1, p2 = (d.xpos[self.body(b)] for b in (b0, b1, b2))
+                U[k] = R.T @ _unit(p1 - p0)
+                F[k] = R.T @ _unit(p2 - p1)
+            self.arm_lib[name] = (Q, U, F)
+
+    def _lib_seeds(self, name, u, f, q, count=3):
+        """Các tư thế trong thư viện có hướng cánh tay trên + cẳng tay gần (u, f) nhất (u, f trong hệ thế giới)."""
+        d = self.dik
+        d.qpos[:] = q
+        mujoco.mj_kinematics(self.m, d)
+        R = d.xmat[self.body("torso_link")].reshape(3, 3)
+        Q, U, F = self.arm_lib[name]
+        cost = (U @ (R.T @ u)) + (F @ (R.T @ f))       # càng lớn càng giống
+        return Q[np.argsort(-cost)[:count]]
 
     # ------------------------------------------------------------------ bắt chước
     def _set(self, q, name, value):
@@ -418,6 +568,14 @@ class HumanoidSim:
         hline = P[L_HIP] - P[R_HIP]
         yaw = math.atan2(-line[0], line[1]) - math.atan2(-hline[0], hline[1])
         self._set(q, "waist_yaw_joint", yaw)
+
+    def _waist_from_shoulders(self, q, P):
+        """Không thấy hông: nghiêng thân (roll) theo độ nghiêng đường hai vai, xoay thân (yaw) theo độ lệch
+        sâu giữa hai vai (coi như hông hướng thẳng camera)."""
+        line = P[L_SHOULDER] - P[R_SHOULDER]
+        self._set(q, "waist_roll_joint", math.atan2(line[2], line[1]))
+        self._set(q, "waist_yaw_joint", math.atan2(-line[0], line[1]))
+        self._set(q, "waist_pitch_joint", 0.0)
 
     def _solve(self, q, joints, seed, targets, rot, reg, iters):
         """IK một chi từ một điểm xuất phát.
@@ -442,7 +600,7 @@ class HumanoidSim:
             if rot is not None:
                 bid, want, w = rot
                 cur = d.xmat[bid].reshape(3, 3)
-                es.append(w * 0.5 * sum(np.cross(cur[:, i], want[:, i]) for i in range(3)))
+                es.append(w * _rot_error(cur, want))
                 mujoco.mj_jacBody(self.m, d, None, self._jacr, bid)
                 Js.append(w * self._jacr[:, ids])
             err = float(np.linalg.norm(np.concatenate(es)))
@@ -451,7 +609,7 @@ class HumanoidSim:
                 row[0, k] = w
                 Js.append(row)
                 es.append(np.array([w * (pref - d.qpos[qids[k]])]))
-            if err < 0.008:
+            if err < 0.02:
                 break
             e = np.concatenate(es)
             J = np.vstack(Js)
@@ -468,9 +626,11 @@ class HumanoidSim:
         d.qpos[:] = q
         mujoco.mj_kinematics(self.m, d)
         base = d.xpos[self.body(b0)].copy()
-        t1 = base + l1 * _unit(P[i1] - P[i0])
-        t2 = t1 + l2 * _unit(P[i2] - P[i1])
-        targets = [(self.body(b1), t1, 0.7), (self.body(b2), t2, 1.0)]
+        u, f = _unit(P[i1] - P[i0]), _unit(P[i2] - P[i1])
+        t1 = base + l1 * u
+        t2 = t1 + l2 * f
+        # trọng số chia cho độ dài đoạn -> sai số tính theo GÓC (radian), không thiên vị đoạn ngắn (cẳng tay 10 cm)
+        targets = [(self.body(b1), t1, 1.0 / l1), (self.body(b2), t2, 1.0 / l2)]
         rot, reg, extra = None, {}, []
         if "arm" in name:
             side = name.split("_")[0]
@@ -479,25 +639,38 @@ class HumanoidSim:
             joints = joints + extra
             reg = {2: (0.0, 0.08), 4: (0.0, 0.05), 5: (0.0, 0.05), 6: (0.0, 0.05)}
             if rot_robot is not None:
-                rot = (self.body(f"{side}_hand"), rot_robot, 0.3)
+                rot = (self.body(f"{side}_hand"), rot_robot, 0.6)
             elif self.hand_rot.get(side) is not None:
-                rot = (self.body(f"{side}_hand"), T_CAM @ self.hand_rot[side], 0.15)
+                rot = (self.body(f"{side}_hand"), T_CAM @ self.hand_rot[side], 0.5)
             else:
                 reg.update({4: (0.0, 0.15), 5: (0.0, 0.15), 6: (0.0, 0.15)})
         qids = [self.jq[j] for j in joints]
         current = q[qids].copy()
         # thử vài điểm xuất phát để tránh kẹt ở cực tiểu cục bộ; ưu tiên nghiệm gần tư thế hiện tại
-        seeds = [current] + [np.concatenate([np.array(sd), np.zeros(len(extra))]) for sd in self.seeds[name]]
+        if name in self.arm_lib:
+            lib = self._lib_seeds(name, u, f, q)
+            seeds = [current] + [np.concatenate([sd, current[4:]]) for sd in lib]
+            if rot is not None:                          # thử thêm các hướng xoay cổ tay / cánh tay (úp <-> ngửa)
+                for droll in (-1.6, 1.6):
+                    sd = current.copy()
+                    sd[4] = np.clip(sd[4] + droll, *self.jrange[joints[4]])
+                    seeds.append(sd)
+                for dyaw in (-1.6, 1.6):
+                    sd = current.copy()
+                    sd[2] = np.clip(sd[2] + dyaw, *self.jrange[joints[2]])
+                    seeds.append(sd)
+        else:
+            seeds = [current] + [np.concatenate([np.array(sd), np.zeros(len(extra))]) for sd in self.seeds[name]]
         best = None
         for k, seed in enumerate(seeds):
-            err, sol = self._solve(q, joints, seed, targets, rot, reg, iters if k == 0 else iters // 2)
-            if k == 0 and (err < 0.03 or (warm and err < 0.08)):
+            err, sol = self._solve(q, joints, seed, targets, rot, reg, iters)
+            if k == 0 and (err < 0.06 or (warm and err < 0.12)):     # ~3° (hoặc ~7° khi đang chạy động tác)
                 best = (err, sol)
                 break
-            score = err + 0.02 * float(np.linalg.norm(sol - current))
+            score = err + 0.05 * float(np.linalg.norm(sol[:4] - current[:4]))   # ưu tiên nghiệm gần tư thế hiện tại
             if best is None or score < best[0]:
-                best = (score, sol)
-        if best[0] > 0.03 and len(seeds) > 1:            # tinh chỉnh nghiệm tốt nhất
+                best = (score, sol, err)
+        if len(best) == 3 and best[2] > 0.06:             # tinh chỉnh thêm nghiệm tốt nhất
             _, sol = self._solve(q, joints, best[1], targets, rot, reg, iters)
             best = (0, sol)
         q[qids] = best[1]
@@ -513,10 +686,17 @@ class HumanoidSim:
         self.tracked = set()
         if pose.visible(L_HIP, R_HIP, min_vis=0.4):
             self._waist(q, P)
+        else:                                           # ngồi sát camera, không thấy hông: dùng đường hai vai
+            self._waist_from_shoulders(q, P)
         for limb in LIMBS:
             ids = limb[5]
-            need = arm_vis if "arm" in limb[0] else leg_vis
-            if pose.visible(*ids, min_vis=need):
+            if "arm" in limb[0]:
+                # ngồi sát camera, khuỷu tay hay ra ngoài khung hình: chỉ cần thấy vai + cổ tay,
+                # vị trí khuỷu lấy theo ước lượng 3D của MediaPipe (vẫn đúng hình dáng tay)
+                seen = pose.visible(ids[0], min_vis=0.5) and pose.visible(ids[2], min_vis=arm_vis)
+            else:
+                seen = pose.visible(*ids, min_vis=leg_vis)
+            if seen:
                 self._limb_ik(q, limb, P)
                 self.tracked.add(limb[0])
             else:                                       # không thấy chi này -> về tư thế nghỉ
@@ -529,6 +709,7 @@ class HumanoidSim:
             self._set(q, f"{side}_ankle_pitch_joint", -(hp + kn))
         self.goal = q
         self.status = "mimic"
+        self.hist.append((self._t, q.copy(), set(self.tracked)))   # để "vẫy lại" đúng cách người vừa vẫy
 
     def _head(self, q, pose):
         """Đầu robot quay / cúi / nghiêng theo đầu người."""
@@ -587,6 +768,40 @@ class HumanoidSim:
             return                                      # đang làm đúng động tác này rồi thì làm tiếp
         self.anim = {"name": name, "side": side, "t0": self._t, "dur": ANIMS[name][0], "prev": None}
 
+    def _arm_ids(self, side):
+        limb = next(lb for lb in LIMBS if lb[0] == f"{side}_arm")
+        names = limb[1] + [f"{side}_wrist_{w}_joint" for w in ("roll", "pitch", "yaw")]
+        ids = [self.jq[n] for n in names]
+        ids += [k for k in self._finger_targets(side, None)]
+        return ids
+
+    def play_echo(self, side, window=1.8, dur=3.0):
+        """Vẫy tay lại ĐÚNG CÁCH người vừa vẫy: phát lại chuyển động tay (đã bắt chước) của ~1,8 giây
+        gần nhất — cùng tay, cùng độ cao, cùng biên độ, cùng tốc độ, cùng dáng bàn tay — lặp qua lại vài lần.
+        Không đủ dữ liệu (tay ra ngoài khung hình) thì dùng động tác vẫy có sẵn."""
+        frames = [(t, q) for t, q, tr in self.hist if self._t - t <= window and f"{side}_arm" in tr]
+        ids = self._arm_ids(side)
+        if len(frames) >= 8:
+            seq = np.array([q[ids] for _, q in frames])
+            ts = np.array([t for t, _ in frames]) - frames[0][0]
+            if np.ptp(seq[:, :4], axis=0).max() > 0.12 and ts[-1] > 0.5:   # tay thật sự chuyển động
+                self.anim = {"name": "wave", "echo": True, "side": side, "t0": self._t, "dur": dur,
+                             "ids": ids, "seq": seq, "ts": ts, "prev": None}
+                return True
+        self.anim = None
+        self.play("wave", side)
+        return False
+
+    def _echo_target(self, a, t):
+        """Lặp chuyển động đã ghi theo kiểu qua - lại (ping-pong) để không bị giật khi quay về đầu."""
+        ts, seq = a["ts"], a["seq"]
+        span = ts[-1]
+        u = t % (2 * span)
+        u = u if u <= span else 2 * span - u
+        tgt = self.goal.copy()
+        tgt[a["ids"]] = [np.interp(u, ts, seq[:, k]) for k in range(seq.shape[1])]
+        return tgt
+
     @property
     def anim_name(self):
         return self.anim["name"] if self.anim else None
@@ -600,6 +815,8 @@ class HumanoidSim:
             self.anim = None
             return None, 0.0
         env = _smooth(min(t / 0.35, 1.0)) * _smooth(min((dur - t) / 0.35, 1.0))
+        if a.get("echo"):
+            return self._echo_target(a, t), env
         spec = ANIMS[a["name"]][1](t, 1 if a["side"] == "left" else -1)
         tgt = self.goal.copy()
         prev = a["prev"]
@@ -642,14 +859,34 @@ class HumanoidSim:
         q[7:] += a * (goal[7:] - q[7:])
         q[3:7] = self.rest[3:7]
         q[0:2] = 0.0
+        if self.talking and not self.anim:              # đang nói: đầu gật gù nhẹ như khi trò chuyện
+            q[self.jq["neck_pitch"]] += 0.06 * math.sin(self._t * 7.0) * min(1.0, dt * 12)
+            q[self.jq["neck_roll"]] += 0.03 * math.sin(self._t * 3.1) * min(1.0, dt * 12)
         if self.status == "idle" and not self.anim:     # "thở" nhẹ khi đứng chờ
             q[self.jq["waist_pitch_joint"]] = 0.03 * math.sin(self._t * 1.5)
+        self._face_anim()
         mujoco.mj_kinematics(self.m, self.d)
         # giữ bàn chân chạm đất (khi ngồi xổm thì hạ người xuống)
         low = min(self.d.xpos[f][2] for f in self.feet)
         q[2] += self.foot_z - low
         mujoco.mj_kinematics(self.m, self.d)
         self._auto_camera(dt)
+
+    def _face_anim(self):
+        """Mắt chớp mỗi 3-6 giây, miệng mấp máy khi Bin nói. Chỉ đổi khuôn mặt, không cử động tay chân."""
+        t = self._t
+        if t > self._next_blink + 0.16:
+            self._next_blink = t + 3.0 + 3.0 * ((t * 7.31) % 1.0)
+        dtb = t - self._next_blink
+        open_ = 1.0 if dtb < 0 else max(0.08, abs(dtb - 0.08) / 0.08)
+        for n in ("eye_l", "eye_r"):
+            g, base = self._face[n]
+            self.m.geom_size[g, 2] = base[2] * open_
+        for n in ("eyehi_l", "eyehi_r"):
+            g, base = self._face[n]
+            self.m.geom_size[g, 0] = base[0] * (1.0 if open_ > 0.6 else 0.0001)
+        g, base = self._face["mouth"]
+        self.m.geom_size[g, 2] = base[2] * ((1.0 + 2.2 * abs(math.sin(t * 11.0))) if self.speaking else 1.0)
 
     def _auto_camera(self, dt):
         legs = "left_leg" in self.tracked or "right_leg" in self.tracked
@@ -662,6 +899,7 @@ class HumanoidSim:
     def render(self):
         mujoco.mj_camlight(self.m, self.d)             # cập nhật vị trí đèn (mj_kinematics không làm)
         self.renderer.update_scene(self.d, self.cam)
+        self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_FOG] = 1      # sương pastel ở phía xa
         return self.renderer.render()
 
     def close(self):

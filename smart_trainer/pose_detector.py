@@ -88,6 +88,70 @@ for _a, _b in LR_PAIRS:
     _SWAP[_a], _SWAP[_b] = _b, _a
 
 
+# Xương tay / chân (cha -> con) theo thứ tự từ thân ra ngoài
+BONES = [(11, 13), (13, 15), (12, 14), (14, 16), (23, 25), (25, 27), (24, 26), (26, 28)]
+
+
+class DepthRefiner:
+    """Sửa độ sâu (trước - sau) của tay chân — phần MediaPipe ước lượng kém nhất từ một camera.
+    Vị trí trên ẢNH (2D) rất chính xác; độ dài mỗi xương của một người thì không đổi. Nên:
+    độ sâu của xương = ±sqrt(L² - (độ dài hình chiếu trên ảnh)²), dấu (+/-) lấy theo MediaPipe.
+    L = trung vị độ dài 3D của xương đó trong vài giây gần nhất (tự hiệu chỉnh theo từng người)."""
+
+    def __init__(self, history=90):
+        self.lengths = {b: [] for b in BONES}
+        self.history = history
+        self.prev_dz = {}                                  # độ sâu (đã sửa) của mỗi xương ở khung trước
+
+    def refine(self, pose):
+        w, px, vis = pose.world, pose.points, pose.vis
+        if not w:
+            return
+        W = {i: np.array(w[i], float) for i in w}
+        # tỉ lệ mét / pixel: so hình chiếu 3D (x, y) với độ dài trên ảnh của các xương nhìn rõ
+        ratios = []
+        for a, b in BONES + [(11, 12), (11, 23), (12, 24)]:
+            if vis.get(a, 0) > 0.7 and vis.get(b, 0) > 0.7:
+                dp = np.hypot(px[b][0] - px[a][0], px[b][1] - px[a][1])
+                if dp > 25:
+                    ratios.append(np.hypot(*(W[b][:2] - W[a][:2])) / dp)
+                L3 = np.linalg.norm(W[b] - W[a])
+                if (a, b) in self.lengths:
+                    hist = self.lengths[(a, b)]
+                    hist.append(L3)
+                    del hist[:-self.history]
+        if len(ratios) < 2:
+            return
+        k = float(np.median(ratios))
+        new = dict(W)
+        for a, b in BONES:
+            hist = self.lengths[(a, b)]
+            if len(hist) < 10 or vis.get(b, 0) < 0.5 or vis.get(a, 0) < 0.5:
+                continue
+            L = float(np.median(hist))
+            dxy = k * np.array([px[b][0] - px[a][0], px[b][1] - px[a][1]])
+            dz_mp = W[b][2] - W[a][2]
+            proj = float(np.hypot(*dxy))
+            if proj >= L:                                  # xương nằm song song mặt ảnh
+                dz = 0.0
+                dxy = dxy * (L / proj)
+            else:
+                mag = math.sqrt(L * L - proj * proj)
+                prev = self.prev_dz.get((a, b))
+                # chiều trước/sau: theo MediaPipe khi nó chắc chắn; khi không chắc (gần mặt phẳng ảnh) giữ chiều
+                # của khung trước — tay người không thể lật trước <-> sau trong 1/12 giây
+                if abs(dz_mp) >= 0.2 * L or prev is None:
+                    sign = 1.0 if dz_mp >= 0 else -1.0
+                else:
+                    sign = 1.0 if prev >= 0 else -1.0
+                dz = sign * mag
+                if abs(dz_mp) < 0.2 * L and mag > 0.35 * L and prev is not None and abs(prev) < 0.5 * L:
+                    dz = 0.5 * (dz + prev)                 # chuyển chiều dần dần, không nhảy
+            self.prev_dz[(a, b)] = dz
+            new[b] = new[a] + np.array([dxy[0], dxy[1], dz])
+        pose.world = {i: tuple(map(float, new[i])) for i in new}
+
+
 class Pose:
     """Kết quả cho một người: toạ độ pixel + độ tin cậy (visibility) mỗi khớp."""
 
@@ -154,6 +218,7 @@ class PoseDetector:
         self._last_ts = -1
         self._f_img = OneEuro(min_cutoff=1.5, beta=0.02)   # toạ độ pixel
         self._f_world = OneEuro(min_cutoff=1.2, beta=2.0)   # toạ độ 3D (mét)
+        self._depth = DepthRefiner()
 
     def process(self, frame_bgr, timestamp_ms):
         """Nhận diện tư thế. Trả về Pose của người đầu tiên, hoặc None."""
@@ -173,6 +238,7 @@ class PoseDetector:
         img = self._f_img(np.array([pose.points[i] for i in range(n)]), t)
         pose.points = {i: (float(img[i, 0]), float(img[i, 1])) for i in range(n)}
         if pose.world:
+            self._depth.refine(pose)                      # sửa độ sâu tay chân bằng ràng buộc độ dài xương
             wd = self._f_world(np.array([pose.world[i] for i in range(n)]), t)
             pose.world = {i: tuple(map(float, wd[i])) for i in range(n)}
         return pose

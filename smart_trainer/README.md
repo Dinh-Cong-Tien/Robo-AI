@@ -40,6 +40,8 @@ python smart_trainer/main.py --no-mic --no-voice       # tắt micro / giọng n
 
 Bin **chỉ đọc to khi trả lời câu bạn (hoặc người khác) vừa nói**: câu hỏi, lệnh, trò chuyện, bản dịch. Lời chào, phản hồi cử chỉ, trạng thái phiên dịch, cảnh báo camera... chỉ hiện chữ trong khung hội thoại. Lý do: trong lúc Bin nói, micro phải bỏ qua âm thanh thu được (để Bin không tự nghe giọng mình), nên nếu Bin nói nhiều thì câu của bạn sẽ bị bỏ lỡ.
 
+Khi trả lời, robot còn **làm động tác kèm theo** (vẫy tay khi chào, gật đầu khi cảm ơn, bắn tim khi bạn buồn...) và **gật gù trong lúc nói** như đang trò chuyện.
+
 Cửa sổ dòng lệnh in từng bước nghe để dễ kiểm tra: `[Micro] Thu được đoạn 2.3s...`, `[Micro] -> text: ...`, `[Micro] Không nhận ra câu nào`, `[Micro] Bỏ qua đoạn ... vì lúc đó Bin đang nói`.
 
 ## Trò chuyện với AI (Claude)
@@ -70,16 +72,29 @@ Câu bạn nói (bằng ngôn ngữ của ứng dụng) mà không phải lệnh
 - Ngồi gần camera (chỉ thấy nửa người) thì robot chỉ bắt chước tay và thân, camera 3D tự phóng to phần thân trên. Đứng lùi ra 2–3 m để robot bắt chước cả chân.
 - Góc trái trên khung robot ghi trạng thái và các chi đang được bắt chước (xanh = đang theo dõi).
 
-## Cử chỉ được nhận diện và robot đáp lại
+## Ngoại hình Bin
 
-Robot luôn bắt chước bạn. Khi nhận ra một cử chỉ, robot còn **làm một động tác đáp lại** trong khoảng 2–3 giây (ô trạng thái robot ghi "Đang đáp lại: ..."), rồi quay về bắt chước. Câu phản hồi chỉ hiện chữ trong khung hội thoại, Bin không đọc to.
+Bin là **robot linh vật kiểu chibi**: đầu tròn to với mặt kính tối, **đôi mắt to phát sáng biết chớp** (khoảng 13 lần / phút), má hồng, tai tròn, ăng-ten có quả cầu hồng, trái tim phát sáng trên ngực, thân trắng sữa với khớp màu lavender, sân khấu và nền màu pastel. Khi Bin nói, **miệng mấp máy** theo. Mắt chớp và miệng chỉ thay đổi khuôn mặt, không thêm cử động tay chân nào (chế độ Bắt chước 100% vẫn giữ nguyên).
+
+Bên dưới vẫn là **khung xương và khớp của Unitree G1** (đã bỏ logo hãng), nên độ chính xác bắt chước không đổi.
+
+## Hai chế độ: Bắt chước 100% và Phản hồi
+
+- **Bắt chước 100% (mặc định)**: robot chỉ làm **đúng y như bạn**, không tự thêm động tác nào (không đáp lại cử chỉ, không gật gù khi nói). Cử chỉ vẫn được nhận diện và hiện chữ trong khung hội thoại. Bạn vẫy tay thì robot vẫy y như bạn vì nó đang bắt chước.
+- **Phản hồi**: bấm phím **B** hoặc nói "chế độ phản hồi". Khi nhận ra một cử chỉ, robot **làm một động tác đáp lại** trong 2–3 giây (bảng dưới), gật gù khi trả lời, rồi quay về bắt chước. Nói "chế độ bắt chước" hoặc bấm B lần nữa để quay lại.
+
+Chế độ đang dùng hiện ở góc trên ô robot ("Bắt chước 100% (B)" / "Phản hồi (B)").
+
+## Cử chỉ được nhận diện (và động tác đáp lại ở chế độ Phản hồi)
+
+Câu phản hồi chỉ hiện chữ trong khung hội thoại, Bin không đọc to.
 
 | Cử chỉ | Cách làm | Robot đáp lại | Chữ hiện ra |
 |---|---|---|---|
-| **Vẫy tay** | Vẫy bàn tay xoè qua lại (ngồi sát camera, không thấy vai cũng được) | Vẫy tay chào lại (cùng phía tay bạn) | "Chào bạn! Rất vui được gặp bạn." |
+| **Vẫy tay** | Vẫy bàn tay xoè qua lại (ngồi sát camera, không thấy vai cũng được) | **Vẫy lại đúng cách bạn vẫy**: phát lại chuyển động tay bạn vừa vẫy (cùng tay, cùng độ cao, biên độ, tốc độ, dáng bàn tay) | "Chào bạn! Rất vui được gặp bạn." |
 | **Cúi chào** | Cúi người hoặc cúi đầu sâu rồi đứng/ngồi thẳng lại (ngồi sát camera: cúi cho mặt hạ hẳn xuống) | Cúi chào lại (gập người, hai tay xuôi) | "Bin cúi chào lại bạn nè!" |
 | **Chắp tay chào** | Chắp hai tay trước ngực | Chắp tay và hơi cúi chào lại | "Bin chắp tay chào lại bạn!" |
-| **Xoè tay** | Giơ bàn tay xoè lên chào | Vẫy tay chào lại | "Xin chào bạn!" |
+| **Xoè tay** | Xoè bàn tay | Chỉ bắt chước bàn tay (không tự vẫy: tay xoè để yên rất hay bị nhận nhầm) | "Xin chào bạn!" |
 | **Like** | Giơ ngón cái lên | Giơ like lại + gật gù | "Like! Cảm ơn bạn nhé." |
 | **Không thích** | Chỉ ngón cái xuống | Lắc đầu | "Ồ, bạn không thích à?..." |
 | **Nắm tay** | Nắm chặt tay | Nắm tay giơ lên cổ vũ | "Cố lên nào!" |
@@ -92,6 +107,30 @@ Robot luôn bắt chước bạn. Khi nhận ra một cử chỉ, robot còn **l
 | **Giơ hai tay** | Giơ hai tay cao hơn đầu | Giơ hai tay ăn mừng | "Hoan hô!" |
 | **Gật đầu** | Gật đầu lên xuống 1–2 lần | Gật đầu lại | "Bạn gật đầu, vậy là đồng ý rồi nhé!" |
 | **Lắc đầu** | Lắc đầu qua lại 1–2 lần | Lắc đầu lại | "Bạn lắc đầu à? Không sao đâu." |
+| **Vỗ tay** | Vỗ hai tay trước người vài lần | Vỗ tay cùng bạn | "Hoan hô! Bin vỗ tay cùng bạn nè!" |
+| **Bắn tim** | Hai tay vòng lên đầu chụm lại | Vòng tay bắn tim lại | "Bin bắn tim lại cho bạn nè!" |
+| **Suy nghĩ** | Chống cằm / tay chạm cằm | Chống cằm, nghiêng đầu suy nghĩ | "Bạn đang suy nghĩ gì thế?..." |
+| **Ôm đầu** | Hai tay ôm hai bên đầu | Nhún vai | "Có chuyện gì khó à? Bình tĩnh nha..." |
+| **Che mặt** | Hai tay che mặt | Che mắt rồi "ú òa" | "Ú òa! Mình thấy bạn rồi nhé!" |
+| **Khoanh tay** | Khoanh hai tay trước ngực | Khoanh tay | "Bạn khoanh tay chờ ai thế?..." |
+
+Chống động tác thừa:
+- Tư thế cả người (suy nghĩ, che mặt, ôm đầu, khoanh tay, bắn tim, chắp tay) phải **giữ yên ít nhất 1,2 giây**; tay chỉ thoáng chạm mặt / cằm thì bỏ qua. Giữ lâu thì chỉ đáp lại một lần, ít nhất 15 giây mới đáp lại tiếp.
+- Cử chỉ bàn tay phải có độ tin cậy **≥ 0,75** thì robot mới làm động tác đáp lại; thấp hơn chỉ được ghi nhận.
+
+### Mắt AI: hiểu hành động bất kỳ
+
+Bảng trên là các hành động máy tự nhận ra. Với những hành động khác (uống nước, vươn vai, giơ đồ vật lên khoe, chỉ vào màn hình, ngáp...), **Mắt AI** dùng mô hình Claude có thị giác để hiểu bạn đang làm gì:
+
+1. Mỗi khung hình đo mức cử động của khung xương và bàn tay. Khi bạn cử động rõ rồi dừng lại (một "hành động"), app giữ tối đa 4 ảnh nhỏ (512 px) trải đều trong lúc cử động.
+2. Các ảnh này được gửi cho Claude kèm điều máy đã nhận ra (ví dụ "Like (tay phải)"). Claude trả về JSON có cấu trúc cố định: bạn đang làm gì, robot nên đáp bằng động tác nào (chọn trong danh sách động tác có sẵn), tay trái hay phải, và một câu phản hồi.
+3. Khung hội thoại hiện "[AI thấy] Bạn đang ...", robot làm động tác đáp lại, câu phản hồi hiện chữ.
+
+- Hỏi bằng giọng nói **"mình đang làm gì?"**, "bạn thấy gì?", "nhìn xem" thì AI nhìn ngay khung hình hiện tại, và Bin **đọc to** câu trả lời. Chưa đăng nhập AI thì Bin nói cử chỉ máy đang thấy.
+- Tối đa 1 lần gửi mỗi 8 giây, chỉ khi có người trong khung hình.
+- Ô **Mắt AI** trên thanh trạng thái cho biết đang bật / đang xem / chưa đăng nhập. Phím **A** để tắt / bật; chạy `python main.py --no-vision` để không bao giờ gửi ảnh.
+- **Quyền riêng tư**: khi Mắt AI bật, ảnh webcam thu nhỏ được gửi lên Anthropic để phân tích. App không lưu các ảnh này. Robot không nhận xét về ngoại hình hay danh tính.
+- Cần đăng nhập Anthropic giống phần trò chuyện bên dưới; chưa đăng nhập thì chỉ dùng nhận diện trên máy (bảng trên vẫn hoạt động đầy đủ).
 
 Cách nhận ra động tác chào:
 - **Vẫy tay**: nhận từ khung xương (cổ tay trên vai, qua lại) **hoặc chỉ từ bàn tay** (bàn tay xoè dịch qua lại ≥ 2 lần trong 1,6 giây, biên độ ≥ 0,9 lần cỡ bàn tay), nên ngồi sát camera không thấy vai vẫn nhận được; tay mờ do vẫy nhanh, mất vài khung vẫn tính.
@@ -105,6 +144,7 @@ Cách nhận ra động tác chào:
 |---|---|---|---|
 | `T` | Bật/tắt phiên dịch | `L` | Đổi ngôn ngữ Việt ⇄ Anh |
 | `R` | Đặt lại bộ đếm cử chỉ | `S` | Đọc tổng kết |
+| `A` | Bật/tắt Mắt AI (gửi ảnh cho AI) | `B` | Chế độ Bắt chước 100% ⇄ Phản hồi |
 | `V` | Bật/tắt giọng nói | `M` | Bật/tắt micro |
 | `Space` | Tạm dừng | `Q` / `Esc` | Thoát |
 
@@ -112,15 +152,20 @@ Cách nhận ra động tác chào:
 
 | Bạn nói | Bin làm |
 |---|---|
-| "alo", "a lô", "Bin ơi", "xin chào" | "Dạ, mình nghe đây! Bạn cần gì nào?" |
+| "alo", "a lô", "Bin ơi", "xin chào" | "Dạ, mình nghe đây! Bạn cần gì nào?" + vẫy tay |
+| "bạn tên gì", "bạn khỏe không", "cảm ơn", "bạn giỏi quá", "kể chuyện cười", "mình buồn quá", "bạn làm được gì", "tạm biệt"... | Trả lời ngay trên máy (không cần AI) kèm động tác: vẫy tay, giơ like, gật đầu, bắn tim, nhún vai... |
+| Câu bất kỳ khác | Có AI: Claude trả lời. Chưa có AI: Bin nhắc lại ý đã nghe và hỏi thêm, không im lặng |
 | "hôm nay là thứ mấy", "hôm nay ngày bao nhiêu" | Đọc thứ, ngày, tháng, năm |
 | "mấy giờ rồi" | Đọc giờ |
 | "thời tiết hôm nay thế nào" | Thời tiết hiện tại (wttr.in) |
 | "... là gì", "... là ai", "... ở đâu" | Tra Wikipedia, đọc 1–2 câu tóm tắt |
+| "chế độ bắt chước" / "chế độ phản hồi" | Robot chỉ bắt chước đúng 100% / robot đáp lại cử chỉ bằng động tác |
+| "mình đang làm gì", "bạn thấy gì", "nhìn xem" | Mắt AI nhìn và nói bạn đang làm gì |
 | "cử chỉ" | Hướng dẫn các cử chỉ |
 | "nhận diện được bao nhiêu cử chỉ" | Đọc số cử chỉ đã nhận diện |
 | "đặt lại" | Đặt lại bộ đếm cử chỉ |
-| "tổng kết", "tạm dừng", "tiếp tục", "hướng dẫn", "thoát" | Như tên |
+| "tổng kết", "tạm dừng", "tiếp tục", "hướng dẫn" | Như tên |
+| "thoát", "tắt ứng dụng" | Thoát ("tạm biệt" chỉ là lời chào, không tắt app) |
 | "tiếng Anh" / "tiếng Việt" | Đổi ngôn ngữ |
 | "tắt phiên dịch" / "bật phiên dịch" | Tắt / bật phiên dịch |
 
@@ -170,7 +215,12 @@ Micro ─► Whisper (nhận diện ngôn ngữ) ─► ngoại ngữ: Google Tr
 | Cử chỉ bị nhận nhầm vài khung hình | **Bỏ phiếu theo thời gian**: cử chỉ phải chiếm ≥ 70% số khung hình trong 0,45 giây; một khung hình mất dấu không làm mất cử chỉ |
 | Bàn tay nghiêng thì đếm ngón sai | Độ gập ngón tính bằng **góc khớp 3D** thay vì khoảng cách 2D trên ảnh |
 | Nhận nhầm bàn tay ở nền | Ngưỡng tin cậy phát hiện / theo dõi bàn tay nâng từ 0,5 lên 0,6 |
-| Tay robot kẹt ở tư thế lạ | Động học ngược thử nhiều điểm xuất phát, ưu tiên nghiệm gần tư thế hiện tại |
+| Tay robot lệch so với tay người (đo được lệch TB 11° cánh tay trên, **30° cẳng tay**) | Viết lại động học ngược: (1) sai số tính theo **góc** (chia cho độ dài đoạn tay) thay vì theo mét — trước đây dừng khi còn lệch 3 cm, mà cẳng tay robot chỉ dài 10 cm (≈ 17°); (2) **thư viện 1500 tư thế tay dựng sẵn**, mỗi khung IK xuất phát từ 3 tư thế gần nhất nên không kẹt ở nghiệm sai; (3) dừng khi lệch < ~3°. Kết quả: lệch TB **2° / 4°**, chỉ 5% tư thế lệch > 15° (là các tư thế gập khuỷu sâu vượt giới hạn khớp G1), 7 ms/khung |
+| Độ sâu (tay đưa ra trước hay lùi ra sau) sai nhiều — điểm yếu nhất của 1 camera | **Sửa độ sâu bằng chiều dài xương**: vị trí trên ảnh rất chính xác và chiều dài xương mỗi người không đổi, nên độ sâu = √(L² − hình chiếu²); L tự hiệu chỉnh theo từng người (trung vị vài giây gần nhất). Chiều trước/sau lấy theo MediaPipe khi nó chắc chắn, còn khi không chắc thì giữ chiều của khung trước. Đo trên chuyển động tay mô phỏng có nhiễu như MediaPipe: hướng xương lệch **9,9° → 3,4°**, giật giữa 2 khung 14,4° → 5,2°, số lần "nhảy" > 30°: 186 → 28 |
+| Muốn nhận diện ít rung hơn | `python main.py --model heavy` dùng mô hình tư thế lớn của MediaPipe (rung 1,4 px thay vì 1,9 px nhưng chậm ~3 lần: 64 ms so với 19 ms / khung). Mặc định vẫn là bản `full` vì nhanh và chiều dài xương 3D ổn định hơn |
+| Bàn tay robot úp khi người ngửa bàn tay (lệch 180°) | Sai số hướng tính bằng **góc–trục chuẩn** (công thức tích có hướng cũ bằng 0 ở 180° nên kẹt) + thử thêm hướng xoay cổ tay / cánh tay: 5 tư thế bàn tay thử đều lệch ≤ 1° |
+| Ngồi sát camera: khuỷu tay ra ngoài khung hình thì tay robot buông xuống | Chỉ cần thấy vai + cổ tay; vị trí khuỷu lấy theo ước lượng 3D |
+| Ngồi sát camera: không thấy hông thì thân robot đứng im | Nghiêng / xoay thân theo đường hai vai |
 | Cúi người thì robot ngả ra sau | Đã sửa dấu góc eo (cúi / nghiêng thân giờ đúng chiều) |
 | Giơ tay lên thì bàn tay robot bị ngược | Ghép tay theo vị trí + giải tay và cổ tay chung một lần; thử 6 tư thế (giơ thẳng tay lòng bàn tay trước / sau, gập khuỷu, dang ngang, đưa ra trước): hướng bàn tay sai lệch ≤ 7° |
 
@@ -184,6 +234,8 @@ Micro ─► Whisper (nhận diện ngôn ngữ) ─► ngoại ngữ: Google Tr
 - Trò chuyện AI (giả lập phía máy chủ): trả lời đúng lượt, nhớ lịch sử, câu bị từ chối được báo lịch sự, hội thoại dài tự bắt đầu lại; khi máy chưa đăng nhập, Bin báo một lần rồi tra Wikipedia như cũ.
 - Bàn tay 5 ngón: xoè tay, nắm tay, like (chỉ ngón cái duỗi), chữ V (ngón trỏ + giữa duỗi) hiển thị đúng.
 - Chạy thật với webcam: ~12–13 khung hình/giây, robot theo dõi tay và thân.
+- **Độ khớp tay robot ↔ tay người** (300–400 tư thế tay ngẫu nhiên trong vùng người làm được): cánh tay trên lệch TB 2°, cẳng tay 4,2° (trước khi sửa: 11° / 30°). Chân (đứng, co gối, đá chân, bước ngang, ngồi xổm): lệch < 1°. Hướng bàn tay (chào, úp, ngửa, buông, dựng trước ngực): ≤ 1°.
+- Giới hạn còn lại: độ chính xác cuối cùng phụ thuộc ước lượng 3D của MediaPipe từ một camera (độ sâu trước–sau kém chính xác nhất), và giới hạn khớp của robot G1 (khuỷu không gập sâu bằng người khi đang giơ tay).
 
 ## Cấu trúc mã
 
@@ -197,11 +249,12 @@ Micro ─► Whisper (nhận diện ngôn ngữ) ─► ngoại ngữ: Google Tr
 | `hud.py` | Công cụ vẽ: chữ tiếng Việt / Nhật / Hàn, khối bo góc, hình |
 | `voice.py` | Đọc (edge-tts / Google TTS + pygame) và nghe (SpeechRecognition) |
 | `translator.py` | Phiên dịch: Whisper + Google Translate |
+| `vision_ai.py` | Mắt AI: đo cử động, chọn ảnh, gửi Claude (ảnh + JSON schema), trả về hành động + động tác robot + câu phản hồi |
 | `chatbot.py` | Trò chuyện tự do bằng mô hình AI Claude (Anthropic SDK): lời dặn hệ thống, bối cảnh, trí nhớ hội thoại, xử lý lỗi |
 | `assistant.py` | Hỏi đáp: ngày giờ, thời tiết (wttr.in), kiến thức (Wikipedia) |
 | `commands.py` | Hiểu lệnh nói tiếng Việt + tiếng Anh |
 | `i18n.py` | Toàn bộ câu nói / chữ giao diện cho 2 ngôn ngữ |
-| `models/` | `gesture_recognizer.task` (cử chỉ tay), `pose_landmarker_full.task` (cơ thể), `g1/` (mô hình robot hình người Unitree G1 từ [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), giấy phép BSD-3 trong `models/g1/LICENSE`) |
+| `models/` | `gesture_recognizer.task` (cử chỉ tay), `pose_landmarker_full.task` (cơ thể; `pose_landmarker_heavy.task` nếu tải về để dùng `--model heavy`), `g1/` (mô hình robot hình người Unitree G1 từ [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), giấy phép BSD-3 trong `models/g1/LICENSE`) |
 
 ## Ghi chú kỹ thuật
 - Dự án dùng API `mediapipe.tasks` (bản mediapipe mới đã bỏ `mp.solutions`).

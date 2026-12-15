@@ -89,6 +89,9 @@ class Dashboard:
             (f"AI: {t('ai_st_' + app.bot.status)}",
              YELLOW if app.bot.status == "busy" else GREEN if app.bot.status == "ready"
              else RED if app.bot.status in ("no_key", "error") else MUTED),
+            (f"{t('ui_eye')}: {t('eye_st_' + app.vision.status)}",
+             YELLOW if app.vision.status == "busy" else GREEN if app.vision.status == "ready"
+             else RED if app.vision.status == "no_key" else MUTED),
             (f"{app._fps:.0f} FPS", MUTED),
         ]
         widths = [hud.text_width(c[0], 15) + 34 for c in chips]
@@ -112,6 +115,9 @@ class Dashboard:
         hud.text("G1", (x1 + 30, y1 + 36), 15, MUTED, bold=True, anchor="lm")
         hud.circle(x1 + 66, y1 + 36, 6, color)
         hud.text(status, (x1 + 80, y1 + 36), 20, WHITE, bold=True, anchor="lm")
+        mode = t("rs_mode_react" if app.react_mode else "rs_mode_mimic") + "  (B)"
+        mx = x1 + 98 + int(hud.text_width(status, 20, True)) + 30
+        hud.pill(mx, y1 + 24, mode, YELLOW if app.react_mode else CYAN, size=14)
         if sim.status == "mimic":
             x = x1 + 16
             for limb in ("head", "right_arm", "left_arm", "right_leg", "left_leg"):

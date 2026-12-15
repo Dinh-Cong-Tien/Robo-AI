@@ -35,20 +35,27 @@ FINGERS = {"index": (6, 8), "middle": (10, 12), "ring": (14, 16), "pinky": (18, 
 
 # Mã cử chỉ -> (động tác robot đáp lại, hành động đặc biệt)
 REACTIONS = {
-    "Thumb_Up": ("thumbs_up", None), "Thumb_Down": ("shake", None), "Open_Palm": ("wave", None),
+    "Thumb_Up": ("thumbs_up", None), "Thumb_Down": ("shake", None), "Open_Palm": (None, None),
     "Closed_Fist": ("fist_pump", None), "Victory": ("victory", "photo"), "Pointing_Up": ("point_up", "listen"),
     "ILoveYou": ("ily", None), "OK": ("ok", None), "Call": ("call", None),
     "wave": ("wave", None), "raise_hand": ("nod", "listen"), "both_up": ("cheer", None),
     "nod": ("nod", None), "shake": ("shake", None),
     "bow": ("bow", None), "namaste": ("namaste", None),
+    "clap": ("clap", None), "heart": ("heart", None), "think": ("think", None),
+    "hands_on_head": ("shrug", None), "cover_face": ("peekaboo", None), "cross_arms": ("cross_arms", None),
 }
-DYNAMIC = ("wave", "nod", "shake", "bow")     # cử chỉ chuyển động: đã kiểm tra trong cả cửa sổ thời gian
-SILENT = set()
+DYNAMIC = ("wave", "nod", "shake", "bow", "clap")   # cử chỉ chuyển động: đã kiểm tra trong cả cửa sổ thời gian
+# tư thế cả người: ưu tiên hơn cử chỉ bàn tay (lúc này bàn tay hay bị nhận nhầm thành cử chỉ khác)
+BODY_FIRST = ("namaste", "heart", "think", "hands_on_head", "cover_face", "cross_arms")
+SILENT = {"Open_Palm"}     # chỉ ghi nhận, không hiện câu phản hồi
 GESTURES = list(REACTIONS)
 
 STABLE_FOR = 0.45      # giây giữ cử chỉ trước khi tính
 VOTE = 0.7             # tỉ lệ khung hình tối thiểu trong cửa sổ bỏ phiếu
 COOLDOWN = 4.0         # giây trước khi phản ứng lại cùng một cử chỉ
+HOLD_STILL = 1.2       # tư thế cả người phải giữ yên ít nhất chừng này giây (tay chỉ thoáng qua mặt thì bỏ qua)
+REACT_SCORE = 0.75     # cử chỉ bàn tay phải chắc chắn cỡ này robot mới làm động tác đáp lại
+STILL_COOLDOWN = 15.0  # tư thế giữ lâu (suy nghĩ, khoanh tay...): không đáp lại liên tục
 MIN_SCORE = 0.6
 
 
@@ -217,6 +224,7 @@ class BodyActions:
         self.bend = deque(maxlen=120)                 # (thời điểm, độ cúi người)
         self._last_seen, self._last_depth = 0.0, 0.0
         self.side = "right"                           # tay vừa vẫy (theo điểm khung xương)
+        self.gap = deque(maxlen=60)                   # (thời điểm, khoảng cách 2 cổ tay) để nhận vỗ tay
 
     def bow_depth(self, pose, height):
         """Độ cúi người, ~0 khi đứng/ngồi thẳng, ~1 khi cúi chào sâu (chỉ so sánh tương đối theo thời gian).
@@ -258,6 +266,53 @@ class BodyActions:
             self.head.clear()                           # tránh tính luôn thành gật đầu
             return True
         return False
+
+    def clap(self, pose, now, sw):
+        """Vỗ tay: hai cổ tay trước người, khoảng cách giữa chúng khép - mở >= 2 lần trong 2 giây."""
+        p = pose.points
+        if not pose.visible(L_WRIST, R_WRIST, min_vis=0.5):
+            self.gap.clear()
+            return False
+        self.gap.append((now, _d(p[L_WRIST], p[R_WRIST]) / sw))
+        ds = [d for ts, d in self.gap if now - ts <= 2.0]
+        if len(ds) < 8 or min(ds) > 0.45 or max(ds) - min(ds) < 0.3:
+            return False
+        if _turns(ds, 0.1) >= 3:
+            self.gap.clear()
+            return True
+        return False
+
+    def static_pose(self, pose, sw):
+        """Các tư thế đứng yên của cả người: bắn tim, ôm đầu, che mặt, chống cằm suy nghĩ, khoanh tay."""
+        p = pose.points
+        lw_ok, rw_ok = pose.visible(L_WRIST, min_vis=0.6), pose.visible(R_WRIST, min_vis=0.6)
+        nx, ny = p[NOSE]
+        mid_y = (p[L_SHOULDER][1] + p[R_SHOULDER][1]) / 2
+
+        def near_face(w):
+            return abs(p[w][0] - nx) < 0.55 * sw and abs(p[w][1] - ny) < 0.45 * sw
+
+        def at_chin(w):
+            return abs(p[w][0] - nx) < 0.45 * sw and 0.1 * sw < p[w][1] - ny < 0.75 * sw
+
+        if lw_ok and rw_ok:
+            lw, rw = p[L_WRIST], p[R_WRIST]
+            gap = _d(lw, rw)
+            if lw[1] < ny - 0.5 * sw and rw[1] < ny - 0.5 * sw and gap < 0.7 * sw:
+                return "heart"                          # hai tay vòng lên đầu chụm lại
+            if near_face(L_WRIST) and near_face(R_WRIST) and gap < 0.8 * sw:
+                return "cover_face"
+            if (lw[1] < ny + 0.2 * sw and rw[1] < ny + 0.2 * sw and lw[1] > ny - 1.0 * sw and rw[1] > ny - 1.0 * sw
+                    and gap > 0.7 * sw and abs(lw[0] - nx) < 0.9 * sw and abs(rw[0] - nx) < 0.9 * sw):
+                return "hands_on_head"                  # hai tay ôm hai bên đầu
+            shoulder_dir = p[L_SHOULDER][0] - p[R_SHOULDER][0]
+            if ((lw[0] - rw[0]) * shoulder_dir < 0 and abs(lw[0] - rw[0]) > 0.15 * sw
+                    and mid_y < lw[1] < mid_y + 1.4 * sw and mid_y < rw[1] < mid_y + 1.4 * sw):
+                return "cross_arms"                     # hai cổ tay bắt chéo trước ngực
+        for w, other_ok, other in ((L_WRIST, rw_ok, R_WRIST), (R_WRIST, lw_ok, L_WRIST)):
+            if pose.visible(w, min_vis=0.6) and at_chin(w) and not (other_ok and at_chin(other)):
+                return "think"
+        return None
 
     def namaste(self, pose):
         """Chắp tay trước ngực: hai cổ tay sát nhau, nằm giữa mũi và bụng, ở giữa người."""
@@ -302,8 +357,15 @@ class BodyActions:
             for q in self.track.values():
                 q.clear()
             return None
+        p = pose.points
+        sw = max(_d(p[L_SHOULDER], p[R_SHOULDER]), 1)
+        if self.clap(pose, now, sw):
+            return "clap"
         if self.namaste(pose):
             return "namaste"
+        still = self.static_pose(pose, sw)
+        if still:
+            return still
         p = pose.points
         sw = max(_d(p[L_SHOULDER], p[R_SHOULDER]), 1)
         up = {}
@@ -408,8 +470,8 @@ class GestureMonitor:
             pass
         elif self.hand_wave.update(hands, now) and body not in ("bow", "nod", "shake"):
             body, self.wave_x = "wave", self.hand_wave.last_x
-        if body == "namaste":
-            cand, score = body, 0.9            # hai tay chắp lại hay bị nhận nhầm thành cử chỉ bàn tay khác
+        if body in BODY_FIRST:
+            cand, score = body, 0.9            # tư thế cả người: bàn tay lúc này hay bị nhận nhầm cử chỉ khác
         if body in DYNAMIC:
             # cử chỉ động: đã kiểm tra dao động trong cả cửa sổ thời gian nên tính ngay
             self._votes.clear()
@@ -444,12 +506,16 @@ class GestureMonitor:
             self.current, self.score = None, 0.0
 
         out = []
-        if stable and not self._fired_current and now - self._last_fire.get(cand, -99) >= COOLDOWN:
+        held_enough = cand not in BODY_FIRST or now - self._cand_since >= HOLD_STILL
+        if (stable and held_enough and not self._fired_current
+                and now - self._last_fire.get(cand, -99) >= (STILL_COOLDOWN if cand in BODY_FIRST else COOLDOWN)):
             self._fired_current = True
             self._last_fire[cand] = now
             self.counts[cand] += 1
             self.events.append((time.strftime("%H:%M:%S"), cand, round(score, 2)))
             anim, action = REACTIONS[cand]
+            if cand[0].isupper() and score < REACT_SCORE:
+                anim = None                    # cử chỉ tay chưa chắc chắn: chỉ ghi nhận, robot không đáp lại
             out.append((cand, None if cand in SILENT else t(f"say_{cand}"), anim, action))
         return out
 

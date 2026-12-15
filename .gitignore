@@ -4,3 +4,4 @@ smart_trainer/logs/
 smart_trainer/captures/
 .env
 *api_key*
+smart_trainer/models/pose_landmarker_heavy.task
