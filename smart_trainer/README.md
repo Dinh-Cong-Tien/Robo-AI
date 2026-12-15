@@ -4,8 +4,8 @@
 - **Robot hình người 3D (Unitree G1, MuJoCo)** chiếm màn hình chính, **camera của bạn ở góc phải**. Robot **bắt chước cơ thể bạn, đúng tay trái/phải như người thật đứng đối diện**: giơ tay → robot giơ tay, dang tay → robot dang tay, cúi / nghiêng / xoay người → robot làm theo, ngồi xổm → robot ngồi xổm, nắm / xoè bàn tay → **bàn tay 5 ngón** của robot nắm / xoè, từng ngón gập theo đúng ngón của bạn.
 - **Nhận diện cử chỉ tay & hành động bằng thị giác máy tính**: mỗi cử chỉ có tên, độ tin cậy, Bin phản hồi bằng giọng nói (xem bảng bên dưới).
 - **Phiên dịch giọng nói (bật sẵn khi mở)**: nói tiếng Anh, Nhật, Hàn, Trung... → câu gốc hiện ngay lên màn hình → bản dịch tiếng Việt hiện ra và được đọc to.
-- **Trò chuyện tự do bằng AI (Claude)**: nói bất cứ câu gì ("kể chuyện cười đi", "giải thích AI là gì", "hôm nay mình buồn quá") → Bin trả lời bằng mô hình AI Claude, nhớ ngữ cảnh cuộc trò chuyện và biết bạn đang làm cử chỉ gì.
-- **Hỏi đáp (tra cứu Internet)**: "hôm nay là thứ mấy", "mấy giờ rồi", "thời tiết hôm nay thế nào", "Hà Nội là gì", "Albert Einstein là ai"...
+- **Trò chuyện tự do bằng AI chạy trên máy (miễn phí, không cần tài khoản)**: nói bất cứ câu gì ("kể chuyện cười đi", "giải thích AI là gì", "hôm nay mình buồn quá") → Bin trả lời bằng mô hình Qwen2.5, nhớ ngữ cảnh cuộc trò chuyện và biết bạn đang làm cử chỉ gì.
+- **Hỏi đáp (tra cứu Internet)**: "hôm nay là thứ mấy", "mấy giờ rồi", "dự báo thời tiết ngày mai ở Hà Nội", "Hà Nội là gì", "Albert Einstein là ai"...
 - **Hai ngôn ngữ**: tiếng Việt (mặc định) và tiếng Anh (phím `L`, nói "tiếng Anh", hoặc `--lang en`).
 - **Giao diện**: robot hình người 3D lớn, camera góc phải, thẻ cử chỉ, hội thoại kiểu tin nhắn, khung phiên dịch nổi, phím tắt.
 - Lưu **nhật ký cử chỉ** ra `logs/gestures.csv` (mở được bằng Excel), ảnh chụp bằng cử chỉ chữ V lưu ở `captures/`.
@@ -42,20 +42,34 @@ Bin **chỉ đọc to khi trả lời câu bạn (hoặc người khác) vừa n
 
 Khi trả lời, robot còn **làm động tác kèm theo** (vẫy tay khi chào, gật đầu khi cảm ơn, bắn tim khi bạn buồn...) và **gật gù trong lúc nói** như đang trò chuyện.
 
+**Tối ưu nghe micro:**
+- Chỉ coi là hết câu sau **1 giây** im lặng (trước 0,7 giây — câu dài bị cắt đôi khi bạn ngập ngừng); giữ 0,6 giây trước tiếng nói để không mất âm đầu; bỏ tiếng động ngắn dưới 0,25 giây (gõ phím, ho).
+- **Vừa nhận dạng vừa nghe tiếp**: việc gửi Google nhận dạng (1–2 giây) chạy ở luồng riêng, nên câu bạn nói tiếp ngay sau không bị mất.
+- Ngưỡng âm lượng tự thích nghi theo tiếng ồn nhưng **có trần** (tối đa 3 lần mức ban đầu), nên tiếng ồn đột ngột không làm micro "điếc" với giọng nói nhỏ.
+- Lấy **nhiều phương án** nhận dạng của Google: nếu phương án đầu không phải lệnh mà phương án khác là lệnh thì chọn phương án đó.
+- Thu âm 16 kHz (đúng tần số nhận dạng dùng, gửi nhanh hơn); micro không hỗ trợ thì dùng mặc định.
+
 Cửa sổ dòng lệnh in từng bước nghe để dễ kiểm tra: `[Micro] Thu được đoạn 2.3s...`, `[Micro] -> text: ...`, `[Micro] Không nhận ra câu nào`, `[Micro] Bỏ qua đoạn ... vì lúc đó Bin đang nói`.
 
-## Trò chuyện với AI (Claude)
+## Trò chuyện với AI (chạy ngay trên máy, miễn phí)
 
-Câu bạn nói (bằng ngôn ngữ của ứng dụng) mà không phải lệnh có sẵn sẽ được gửi tới mô hình **Claude Opus 5.5** của Anthropic, kèm bối cảnh robot đang thấy (giờ, cử chỉ). Câu trả lời ngắn gọn (1–3 câu, viết để đọc to) hiện trong khung hội thoại và được đọc bằng giọng nói. Bin nhớ các lượt trước nên có thể hỏi tiếp ("thế còn...?").
+Câu bạn nói (bằng ngôn ngữ của ứng dụng) mà không phải lệnh có sẵn được đưa cho một **mô hình ngôn ngữ chạy ngay trên laptop**: **Qwen2.5 Instruct** (mã nguồn mở, nói được tiếng Việt / tiếng Anh), định dạng CTranslate2 int8 — cùng thư viện với Whisper phiên dịch. **Không cần tài khoản, không cần khoá, không mất phí**, câu bạn nói không gửi đi đâu.
 
-- Lệnh có sẵn (ngày, giờ, thời tiết, tổng kết, phiên dịch, thoát...) vẫn được xử lý trực tiếp, nhanh và không tốn phí.
-- Ô **AI** ở góc phải trên: `Claude` = sẵn sàng, `đang nghĩ...`, `chưa đăng nhập`, `lỗi`.
-- Không có đăng nhập / mất mạng / hết tín dụng: Bin báo một lần rồi trả lời theo cách cũ (Wikipedia, lệnh có sẵn).
-- Tắt AI: `run.bat --no-ai`. Phím `R` / lệnh "đặt lại" xoá luôn trí nhớ cuộc trò chuyện.
+- Kèm bối cảnh: giờ, thứ, ngày, cử chỉ robot đang thấy. Bin **nhớ 4 lượt** gần nhất nên hỏi tiếp được ("thế còn ở đó…?").
+- **Nói ngay khi viết xong câu đầu** (hoặc vế đầu tới dấu phẩy), không chờ cả đoạn; trong lúc Bin suy nghĩ, app xử lý ít khung hình hơn để dồn CPU cho AI. Đo trên laptop i7-1255U khi app đang chạy: câu quen thuộc trả lời ngay (~1 giây); câu tự do bắt đầu nói sau **4–7 giây** (bản 1.5B) hoặc 9–13 giây (bản 3B).
+- Giới hạn: mô hình nhỏ chạy trên máy trả lời tự nhiên nhưng **có thể sai kiến thức** (ví dụ nói sai mùa hoa ở Hà Nội); không thông minh bằng các mô hình lớn trên mạng.
+- Câu trả lời ngắn (1–3 câu, viết để đọc to): hiện trong khung hội thoại và được đọc bằng giọng nói. Phần thừa mô hình nhỏ đôi khi viết ra (ký hiệu, emoji, chữ Trung) được lọc bỏ.
+- Lệnh có sẵn (ngày, giờ, thời tiết, tổng kết, phiên dịch, thoát...) và câu xã giao quen thuộc (`smalltalk.py`) vẫn trả lời ngay, không qua mô hình.
+- Ô **AI** ở góc phải trên: `đang nạp...` (khoảng 10–20 giây sau khi mở app) → `bật (trên máy)` → `đang nghĩ...` khi đang trả lời; `chưa có mô hình` nếu chưa tải.
+- Chưa có mô hình / đang nạp: Bin trả lời bằng câu có sẵn và Wikipedia như cũ.
+- Tắt AI: `run.bat --no-ai`. Phím `R` / lệnh "đặt lại" xoá trí nhớ cuộc trò chuyện.
 
-**Kết nối AI (làm một lần):** cần tài khoản Anthropic Console (platform.claude.com, tính phí riêng, không dùng chung với gói claude.ai):
-1. Cách 1 — đăng nhập bằng trình duyệt, không cần tạo khoá: cài công cụ `ant` (Windows: tải bản zip ở github.com/anthropics/anthropic-cli/releases) rồi chạy `ant auth login`.
-2. Cách 2 — khoá API: tạo khoá tại platform.claude.com/keys/api-keys, rồi trong PowerShell của bạn chạy `setx ANTHROPIC_API_KEY "khoá-của-bạn"` và mở cửa sổ mới. **Không** ghi khoá vào file trong dự án (để không lỡ đẩy lên GitHub).
+**Tải mô hình (làm một lần, cần mạng):**
+```
+python download_models.py          # bản 1.5B, mặc định (~1,5 GB)
+python download_models.py 3b       # bản 3B (~3,1 GB), dùng bằng: run.bat --llm 3b
+```
+Mô hình lưu ở `models/llm/` và không đẩy lên GitHub.
 
 ## Robot bắt chước bạn
 
@@ -118,20 +132,6 @@ Chống động tác thừa:
 - Tư thế cả người (suy nghĩ, che mặt, ôm đầu, khoanh tay, bắn tim, chắp tay) phải **giữ yên ít nhất 1,2 giây**; tay chỉ thoáng chạm mặt / cằm thì bỏ qua. Giữ lâu thì chỉ đáp lại một lần, ít nhất 15 giây mới đáp lại tiếp.
 - Cử chỉ bàn tay phải có độ tin cậy **≥ 0,75** thì robot mới làm động tác đáp lại; thấp hơn chỉ được ghi nhận.
 
-### Mắt AI: hiểu hành động bất kỳ
-
-Bảng trên là các hành động máy tự nhận ra. Với những hành động khác (uống nước, vươn vai, giơ đồ vật lên khoe, chỉ vào màn hình, ngáp...), **Mắt AI** dùng mô hình Claude có thị giác để hiểu bạn đang làm gì:
-
-1. Mỗi khung hình đo mức cử động của khung xương và bàn tay. Khi bạn cử động rõ rồi dừng lại (một "hành động"), app giữ tối đa 4 ảnh nhỏ (512 px) trải đều trong lúc cử động.
-2. Các ảnh này được gửi cho Claude kèm điều máy đã nhận ra (ví dụ "Like (tay phải)"). Claude trả về JSON có cấu trúc cố định: bạn đang làm gì, robot nên đáp bằng động tác nào (chọn trong danh sách động tác có sẵn), tay trái hay phải, và một câu phản hồi.
-3. Khung hội thoại hiện "[AI thấy] Bạn đang ...", robot làm động tác đáp lại, câu phản hồi hiện chữ.
-
-- Hỏi bằng giọng nói **"mình đang làm gì?"**, "bạn thấy gì?", "nhìn xem" thì AI nhìn ngay khung hình hiện tại, và Bin **đọc to** câu trả lời. Chưa đăng nhập AI thì Bin nói cử chỉ máy đang thấy.
-- Tối đa 1 lần gửi mỗi 8 giây, chỉ khi có người trong khung hình.
-- Ô **Mắt AI** trên thanh trạng thái cho biết đang bật / đang xem / chưa đăng nhập. Phím **A** để tắt / bật; chạy `python main.py --no-vision` để không bao giờ gửi ảnh.
-- **Quyền riêng tư**: khi Mắt AI bật, ảnh webcam thu nhỏ được gửi lên Anthropic để phân tích. App không lưu các ảnh này. Robot không nhận xét về ngoại hình hay danh tính.
-- Cần đăng nhập Anthropic giống phần trò chuyện bên dưới; chưa đăng nhập thì chỉ dùng nhận diện trên máy (bảng trên vẫn hoạt động đầy đủ).
-
 Cách nhận ra động tác chào:
 - **Vẫy tay**: nhận từ khung xương (cổ tay trên vai, qua lại) **hoặc chỉ từ bàn tay** (bàn tay xoè dịch qua lại ≥ 2 lần trong 1,6 giây, biên độ ≥ 0,9 lần cỡ bàn tay), nên ngồi sát camera không thấy vai vẫn nhận được; tay mờ do vẫy nhanh, mất vài khung vẫn tính.
 - **Cúi chào**: đo độ cúi người từ góc nghiêng thân 3D (khi thấy hông), khoảng cách mũi tới vai trên ảnh, hoặc độ hạ của mũi trên khung hình khi không thấy vai (ngồi sát camera); cúi sâu tới mức mặt ra khỏi khung hình rồi ngẩng lên cũng được tính. Phải cúi sâu rõ rệt rồi bắt đầu ngẩng lên trong vòng 3 giây mới tính; cúi xuống rồi ở yên không bị tính.
@@ -144,7 +144,7 @@ Cách nhận ra động tác chào:
 |---|---|---|---|
 | `T` | Bật/tắt phiên dịch | `L` | Đổi ngôn ngữ Việt ⇄ Anh |
 | `R` | Đặt lại bộ đếm cử chỉ | `S` | Đọc tổng kết |
-| `A` | Bật/tắt Mắt AI (gửi ảnh cho AI) | `B` | Chế độ Bắt chước 100% ⇄ Phản hồi |
+| `B` | Chế độ Bắt chước 100% ⇄ Phản hồi | | |
 | `V` | Bật/tắt giọng nói | `M` | Bật/tắt micro |
 | `Space` | Tạm dừng | `Q` / `Esc` | Thoát |
 
@@ -154,13 +154,13 @@ Cách nhận ra động tác chào:
 |---|---|
 | "alo", "a lô", "Bin ơi", "xin chào" | "Dạ, mình nghe đây! Bạn cần gì nào?" + vẫy tay |
 | "bạn tên gì", "bạn khỏe không", "cảm ơn", "bạn giỏi quá", "kể chuyện cười", "mình buồn quá", "bạn làm được gì", "tạm biệt"... | Trả lời ngay trên máy (không cần AI) kèm động tác: vẫy tay, giơ like, gật đầu, bắn tim, nhún vai... |
-| Câu bất kỳ khác | Có AI: Claude trả lời. Chưa có AI: Bin nhắc lại ý đã nghe và hỏi thêm, không im lặng |
+| Câu bất kỳ khác | Mô hình AI trên máy trả lời như trò chuyện. Chưa có mô hình: Bin nhắc lại ý đã nghe và hỏi thêm, không im lặng |
 | "hôm nay là thứ mấy", "hôm nay ngày bao nhiêu" | Đọc thứ, ngày, tháng, năm |
 | "mấy giờ rồi" | Đọc giờ |
-| "thời tiết hôm nay thế nào" | Thời tiết hiện tại (wttr.in) |
+| "thời tiết hôm nay thế nào", "dự báo thời tiết ngày mai ở Hà Nội", "thứ bảy Đà Lạt có mưa không" | Dự báo theo **địa điểm** và **ngày** bạn hỏi (hôm nay, ngày mai, ngày kia, thứ trong tuần, cuối tuần): trời, nhiệt độ thấp – cao, khả năng mưa. Nguồn: Open-Meteo (miễn phí). Không nói địa điểm thì dùng vị trí mạng của máy |
 | "... là gì", "... là ai", "... ở đâu" | Tra Wikipedia, đọc 1–2 câu tóm tắt |
 | "chế độ bắt chước" / "chế độ phản hồi" | Robot chỉ bắt chước đúng 100% / robot đáp lại cử chỉ bằng động tác |
-| "mình đang làm gì", "bạn thấy gì", "nhìn xem" | Mắt AI nhìn và nói bạn đang làm gì |
+| "mình đang làm gì", "bạn thấy gì", "nhìn xem" | Bin nói cử chỉ / hành động máy đang nhận ra |
 | "cử chỉ" | Hướng dẫn các cử chỉ |
 | "nhận diện được bao nhiêu cử chỉ" | Đọc số cử chỉ đã nhận diện |
 | "đặt lại" | Đặt lại bộ đếm cử chỉ |
@@ -231,7 +231,6 @@ Micro ─► Whisper (nhận diện ngôn ngữ) ─► ngoại ngữ: Google Tr
 - Ảnh tay mẫu của MediaPipe → bàn tay robot: *chỉ lên* (chỉ ngón trỏ duỗi, hướng lên), *chữ V* (trỏ + giữa duỗi), *like* (ngón cái hướng lên), *ngón cái chúc xuống* (ngón cái hướng xuống): đúng cả 4.
 - Gật / lắc đầu (dữ liệu giả lập): gật đầu → *Gật đầu*, lắc đầu → *Lắc đầu*; đứng yên, ngoảnh sang bên, nhìn quanh chậm → không báo nhầm. Cử chỉ tay mất 1/5 khung hình vẫn được nhận; cử chỉ lẫn 33% khung hình sai không bị nhận nhầm.
 - Đầu robot: quay, cúi, nghiêng theo đúng chiều; thân robot cúi / nghiêng đúng chiều.
-- Trò chuyện AI (giả lập phía máy chủ): trả lời đúng lượt, nhớ lịch sử, câu bị từ chối được báo lịch sự, hội thoại dài tự bắt đầu lại; khi máy chưa đăng nhập, Bin báo một lần rồi tra Wikipedia như cũ.
 - Bàn tay 5 ngón: xoè tay, nắm tay, like (chỉ ngón cái duỗi), chữ V (ngón trỏ + giữa duỗi) hiển thị đúng.
 - Chạy thật với webcam: ~12–13 khung hình/giây, robot theo dõi tay và thân.
 - **Độ khớp tay robot ↔ tay người** (300–400 tư thế tay ngẫu nhiên trong vùng người làm được): cánh tay trên lệch TB 2°, cẳng tay 4,2° (trước khi sửa: 11° / 30°). Chân (đứng, co gối, đá chân, bước ngang, ngồi xổm): lệch < 1°. Hướng bàn tay (chào, úp, ngửa, buông, dựng trước ngực): ≤ 1°.
@@ -249,9 +248,9 @@ Micro ─► Whisper (nhận diện ngôn ngữ) ─► ngoại ngữ: Google Tr
 | `hud.py` | Công cụ vẽ: chữ tiếng Việt / Nhật / Hàn, khối bo góc, hình |
 | `voice.py` | Đọc (edge-tts / Google TTS + pygame) và nghe (SpeechRecognition) |
 | `translator.py` | Phiên dịch: Whisper + Google Translate |
-| `vision_ai.py` | Mắt AI: đo cử động, chọn ảnh, gửi Claude (ảnh + JSON schema), trả về hành động + động tác robot + câu phản hồi |
-| `chatbot.py` | Trò chuyện tự do bằng mô hình AI Claude (Anthropic SDK): lời dặn hệ thống, bối cảnh, trí nhớ hội thoại, xử lý lỗi |
-| `assistant.py` | Hỏi đáp: ngày giờ, thời tiết (wttr.in), kiến thức (Wikipedia) |
+| `chatbot.py` | Trò chuyện tự do bằng mô hình Qwen2.5 chạy trên máy (CTranslate2): lời dặn hệ thống, bối cảnh, trí nhớ 4 lượt, nói từng câu ngay khi viết xong, lọc câu trả lời |
+| `download_models.py` | Tải mô hình trò chuyện về `models/llm/` |
+| `assistant.py` | Hỏi đáp: ngày giờ, thời tiết (Open-Meteo, tách địa điểm + ngày từ câu hỏi), kiến thức (Wikipedia) |
 | `commands.py` | Hiểu lệnh nói tiếng Việt + tiếng Anh |
 | `i18n.py` | Toàn bộ câu nói / chữ giao diện cho 2 ngôn ngữ |
 | `models/` | `gesture_recognizer.task` (cử chỉ tay), `pose_landmarker_full.task` (cơ thể; `pose_landmarker_heavy.task` nếu tải về để dùng `--model heavy`), `g1/` (mô hình robot hình người Unitree G1 từ [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie), giấy phép BSD-3 trong `models/g1/LICENSE`) |

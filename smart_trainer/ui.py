@@ -88,10 +88,7 @@ class Dashboard:
              YELLOW if tr_status in ("loading", "busy") else GREEN if app._tr_wanted else MUTED),
             (f"AI: {t('ai_st_' + app.bot.status)}",
              YELLOW if app.bot.status == "busy" else GREEN if app.bot.status == "ready"
-             else RED if app.bot.status in ("no_key", "error") else MUTED),
-            (f"{t('ui_eye')}: {t('eye_st_' + app.vision.status)}",
-             YELLOW if app.vision.status == "busy" else GREEN if app.vision.status == "ready"
-             else RED if app.vision.status == "no_key" else MUTED),
+             else RED if app.bot.status in ("missing", "error") else YELLOW if app.bot.status == "loading" else MUTED),
             (f"{app._fps:.0f} FPS", MUTED),
         ]
         widths = [hud.text_width(c[0], 15) + 34 for c in chips]

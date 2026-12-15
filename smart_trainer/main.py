@@ -37,7 +37,6 @@ from gestures import GESTURES, GestureDetector, GestureMonitor, draw_hands
 from humanoid_sim import HumanoidSim
 from translator import Interpreter
 from ui import H as UI_H, SIM_SIZE, W as UI_W, Dashboard
-from vision_ai import VisionBrain
 from voice import Listener, Speaker
 
 
@@ -96,10 +95,7 @@ class App:
         self._last_pose = None
         self._frame_w = 1280
         self._last_user_text = 0.0
-        self.bot = ChatBot(enabled=not args.no_ai)
-        # "mắt" AI: hiểu hành động của bạn từ ảnh webcam (cần đăng nhập Anthropic như chatbot)
-        self.vision = VisionBrain(self.bot, enabled=not (args.no_ai or args.no_vision))
-        self._clean_frame = None
+        self.bot = ChatBot(enabled=not args.no_ai, prefer=getattr(args, "llm", "small"))
         self._ai_warned = False
         self._fps = 0.0
         self.prefetch()
@@ -174,9 +170,6 @@ class App:
     def on_gesture(self, gesture, text, anim, action):
         """Robot phản ứng với một cử chỉ vừa nhận diện."""
         print(f"[Cử chỉ] {gesture}")
-        side = self._gesture_side(gesture) if (gesture == "wave" or gesture[0].isupper()) else None
-        self.vision.note(t("g_" + gesture) + (f" ({t('ui_hand_' + side.capitalize())})" if side else ""),
-                         time.time())
         self.chat.append(("you", f"[{t('g_' + gesture)}]"))
         # Chỉ nói khi không làm phiền cuộc trò chuyện: trong lúc Bin nói, micro phải bỏ qua âm thanh
         # (để không tự nghe giọng mình), nên nói quá nhiều sẽ "nuốt" mất câu của người dùng.
@@ -229,28 +222,6 @@ class App:
         for side, (curls, rot) in sides.items():
             self.sim.set_hand(side, curls, rot)
         self.sim.mimic(None if pose is None else pose.unmirrored(self._frame_w))
-
-    def handle_vision(self):
-        """Nhận kết quả từ AI nhìn: hiện điều AI hiểu, robot làm động tác đáp lại, hiện câu phản hồi."""
-        if self.vision.last_error == "auth" and not self._ai_warned:
-            self._ai_warned = True
-            self.say(t("ai_no_key"), "priority")
-        while not self.vision.results.empty():
-            data, asked = self.vision.results.get()
-            desc, reply = data.get("description", "").strip(), data.get("reply", "").strip()
-            print(f"[AI nhìn] {data}")
-            if not data.get("understood"):
-                if asked:
-                    self.say(reply or t("see_nothing"), "priority", voice=True)
-                continue
-            if desc:
-                self.chat.append(("you", f"[{t('ai_saw')}] {desc}"))
-            action = data.get("robot_action", "none")
-            if action != "none" and self.react_mode and not self.paused:
-                self.sim.play(action, data.get("side", "right"))
-                self._react_label = desc or action
-            if reply:
-                self.say(reply, "priority", voice=asked)     # chỉ đọc to khi bạn hỏi bằng giọng nói
 
     def _gesture_side(self, gesture):
         """Tay robot dùng để đáp lại: ĐÚNG tay người vừa dùng (bạn vẫy tay trái -> robot vẫy tay trái của nó)."""
@@ -319,21 +290,30 @@ class App:
     def ask_ai(self, text, fallback):
         """Hỏi mô hình AI ở luồng nền; lỗi thì dùng cách trả lời cũ (fallback)."""
         context = self._ai_context()
+        if self.bot.status in ("ready", "busy"):
+            self.say(t("ai_thinking"), "priority")       # chỉ hiện chữ trong lúc mô hình suy nghĩ
+
+        spoken = []
+
+        def on_sentence(sentence):
+            """Đọc to từng câu ngay khi mô hình viết xong (không chờ cả đoạn); khung chat hiện cả đoạn."""
+            if not spoken:
+                self.say(sentence, "priority", voice=True)
+            else:
+                self.speaker.say(sentence, "reply")       # xếp hàng nói tiếp sau câu trước
+                if self.chat and self.chat[-1][0] == "bin":
+                    self.chat[-1] = ("bin", self.chat[-1][1] + " " + sentence)
+            spoken.append(sentence)
 
         def run():
-            answer, err = self.bot.reply(text, context)
+            answer, err = self.bot.reply(text, context, on_sentence)
             if answer:
-                self.say(answer, "priority", voice=True)
+                if not spoken:
+                    self.say(answer, "priority", voice=True)
                 return
-            if err in ("auth", "credit") and not self._ai_warned:
+            if err == "loading" and not self._ai_warned:          # mô hình còn đang nạp: báo 1 lần (chữ)
                 self._ai_warned = True
-                self.say(t("ai_no_key" if err == "auth" else "ai_credit"), "priority", voice=True)
-            elif err == "refusal":
-                self.say(t("ai_refusal"), "priority", voice=True)
-                return
-            elif err in ("network", "busy"):
-                self.say(t("ai_busy" if err == "busy" else "web_error"), "priority", voice=True)
-                return
+                self.say(t("ai_loading"), "priority")
             if fallback:
                 answer = fallback()
                 if answer:
@@ -354,12 +334,9 @@ class App:
             self.set_react_mode(cmd == "mode_react", voice=True)
             return
         if cmd == "look":
-            # "mình đang làm gì?" -> nhờ AI nhìn khung hình hiện tại; không có AI thì nói điều máy tự thấy
-            if self._clean_frame is not None and self.vision.ask_now(self._clean_frame, text, time.time()):
-                self.say(t("ai_looking"), "priority")              # chỉ hiện chữ, câu trả lời sẽ được đọc to
-            else:
-                g = m.current
-                self.say(t("see_local", g=t("g_" + g)) if g else t("see_nothing"), "priority", voice=True)
+            # "mình đang làm gì?" -> nói cử chỉ / hành động máy đang nhận diện được
+            g = m.current
+            self.say(t("see_local", g=t("g_" + g)) if g else t("see_nothing"), "priority", voice=True)
             return
         if cmd in (None, "question") or (cmd == "hello" and len(text.split()) > 2):
             # câu giao tiếp quen thuộc (tên, khỏe không, cảm ơn, kể chuyện cười...): trả lời ngay trên máy
@@ -367,7 +344,7 @@ class App:
             if answer:
                 self.reply_with_motion(answer, anim)
                 return
-        ai_on = self.bot.available and self.bot.status != "no_key"      # chưa đăng nhập thì khỏi thử AI
+        ai_on = self.bot.available                       # mô hình trò chuyện trên máy đã có
         if ai_on and (cmd == "question" or cmd is None):
             # trò chuyện tự do / câu hỏi -> mô hình AI (lỗi thì tra Wikipedia / trả lời cơ bản)
             if cmd == "question" or assistant.looks_like_question(text):
@@ -380,7 +357,8 @@ class App:
         elif cmd == "date":
             self.say(assistant.today_answer(), "priority", voice=True)
         elif cmd == "weather":
-            self.ask(assistant.weather_answer)
+            self.say(t("weather_looking"), "priority")    # chỉ hiện chữ
+            self.ask(assistant.weather_answer, text)
         elif cmd == "gesture":
             self.say(t("hint_gesture"), "priority", voice=True)
         elif cmd == "translate_on":
@@ -452,9 +430,6 @@ class App:
             self.speaker.status = "s_on" if self.speaker.enabled else "s_off"
         elif key == ord("b"):
             self.set_react_mode(not self.react_mode)
-        elif key == ord("a"):
-            self.vision.enabled = not self.vision.enabled
-            self.say(t("vision_on" if self.vision.enabled else "vision_off"), "priority")
         elif key == ord("m"):
             if self.listener.active:
                 self.listener.stop()
@@ -535,9 +510,6 @@ class App:
             if not self.paused:
                 for gesture, text, anim, action in self.mode.update(self.hands, pose, now, frame.shape[0]):
                     self.on_gesture(gesture, text, anim, action)
-                self._clean_frame = frame
-                self.vision.feed(frame, pose, self.hands, now)
-                self.handle_vision()
             self.control_robot(pose)
 
             # Camera trả về hình đen (bị che / bị tắt / ứng dụng khác chiếm)
@@ -582,6 +554,8 @@ class App:
                     cv2.resizeWindow(WINDOW, UI_W, UI_H)
                 cv2.imshow(WINDOW, screen)
                 key = cv2.waitKey(1) & 0xFF
+                if self.bot.status == "busy":
+                    time.sleep(0.12)                 # Bin đang nghĩ: xử lý ít khung hình hơn để dồn CPU cho AI
                 if key != 255:
                     self.handle_key(key)
                 if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
@@ -619,9 +593,10 @@ def main():
     p.add_argument("--width", type=int, default=1280, help="Chiều rộng khung hình xử lý/hiển thị")
     p.add_argument("--no-voice", action="store_true", help="Tắt giọng nói")
     p.add_argument("--no-mic", action="store_true", help="Tắt nhận lệnh bằng giọng nói")
-    p.add_argument("--no-ai", action="store_true", help="Không dùng mô hình AI (Claude) để trò chuyện")
-    p.add_argument("--no-vision", action="store_true",
-                   help="Không gửi ảnh webcam cho AI để hiểu hành động (chỉ dùng nhận diện trên máy)")
+    p.add_argument("--llm", default="small", choices=["small", "3b"],
+                   help="Mô hình trò chuyện: small = Qwen2.5 1.5B (mặc định, nhanh), 3b = thông minh hơn, chậm hơn")
+    p.add_argument("--no-ai", action="store_true",
+                   help="Không nạp mô hình AI trò chuyện trên máy (Bin chỉ trả lời bằng câu có sẵn / Wikipedia)")
     p.add_argument("--save", default=None, help="Lưu video kết quả ra file .mp4")
     p.add_argument("--no-display", action="store_true", help="Không mở cửa sổ (dùng để kiểm thử)")
     p.add_argument("--max-frames", type=int, default=0, help="Dừng sau N khung hình (kiểm thử)")

@@ -1,140 +1,173 @@
-"""Trò chuyện tự do với robot Bin bằng mô hình AI Claude (Anthropic API).
+"""Trò chuyện tự do với robot Bin bằng mô hình ngôn ngữ CHẠY NGAY TRÊN MÁY (miễn phí, không cần tài khoản).
 
-Khi bạn nói một câu không phải lệnh có sẵn (ví dụ "kể chuyện cười đi", "giải thích AI là gì",
-"hôm nay mình buồn quá"), câu đó được gửi tới Claude cùng bối cảnh robot đang thấy (cử chỉ, giờ);
-câu trả lời ngắn gọn được hiện trong khung hội thoại và đọc to.
+Mô hình: Qwen2.5 Instruct (mã nguồn mở, nói được tiếng Việt / tiếng Anh), định dạng CTranslate2 int8 để
+chạy nhanh trên CPU — cùng thư viện với Whisper phiên dịch. Đặt trong models/llm/:
+    models/llm/Qwen2.5-1.5B-Instruct-ct2-int8   (mặc định, ~1,5 GB)
+    models/llm/Qwen2.5-3B-Instruct-ct2-int8     (main.py --llm 3b: thông minh hơn, chậm gấp ~2 lần)
+Không có mô hình thì Bin vẫn trả lời bằng câu có sẵn (smalltalk.py) và Wikipedia như cũ.
 
-Cần đăng nhập Anthropic API một lần trên máy (một trong hai cách):
-    ant auth login                       (đăng nhập bằng trình duyệt, không cần khoá)
-    hoặc đặt biến môi trường ANTHROPIC_API_KEY
-Không có đăng nhập / không có mạng thì Bin tự quay về cách trả lời cũ (Wikipedia, lệnh có sẵn).
+Khi bạn nói một câu không phải lệnh có sẵn ("kể chuyện cười đi", "AI là gì", "hôm nay mình buồn quá"),
+câu đó + vài lượt trò chuyện gần nhất + bối cảnh (giờ, cử chỉ robot đang thấy) được đưa cho mô hình;
+câu trả lời ngắn được hiện trong khung hội thoại và đọc to.
 """
 import datetime
 import os
+import re
 import threading
 
 from i18n import get_lang
 
-MODEL = "claude-opus-5-5"
-MAX_MESSAGES = 24          # quá số tin nhắn này thì bắt đầu cuộc trò chuyện mới (giữ lượt cuối)
+HERE = os.path.dirname(os.path.abspath(__file__))
+LLM_DIR = os.path.join(HERE, "models", "llm")
+MODELS = {"small": "Qwen2.5-1.5B-Instruct-ct2-int8",   # mặc định: đủ nhanh trên CPU laptop khi app đang chạy
+          "3b": "Qwen2.5-3B-Instruct-ct2-int8"}       # thông minh hơn nhưng chậm gấp ~2 lần
+MAX_TURNS = 4              # nhớ 4 lượt hỏi - đáp gần nhất (lời nhắc ngắn -> trả lời nhanh)
+MAX_NEW_TOKENS = 80
 
-SYSTEM = """Bạn là Bin, một robot hình người 3D thân thiện trong đồ án môn Robotic & AI của một sinh viên \
-năm 3 ở Việt Nam. Bạn xuất hiện trên màn hình máy tính, nhìn người dùng qua webcam và bắt chước cơ thể, \
-đầu và bàn tay của họ (đúng tay trái/phải); bạn cũng nhận diện cử chỉ (like, chữ V, vẫy tay, gật đầu...), \
-phiên dịch giọng nói và trả lời câu hỏi.
-
-Câu trả lời của bạn sẽ được ĐỌC TO bằng giọng nói tổng hợp, nên:
-- Trả lời ngắn: thường 1-3 câu, tối đa khoảng 60 từ, trừ khi người dùng xin giải thích chi tiết hay kể chuyện.
-- Chỉ dùng văn bản nói tự nhiên: không markdown, không gạch đầu dòng, không emoji, không đường link, \
-không ký hiệu đặc biệt; viết số và đơn vị theo cách đọc được.
-- Giọng điệu thân thiện, vui vẻ, xưng "mình" và gọi người dùng là "bạn" khi nói tiếng Việt.
-- Trả lời bằng ngôn ngữ được ghi trong dòng [Bối cảnh] (vi = tiếng Việt, en = tiếng Anh).
-- Văn bản đến từ nhận dạng giọng nói nên có thể sai chính tả hoặc thiếu dấu: hãy đoán ý hợp lý nhất; \
-nếu thật sự không hiểu thì hỏi lại ngắn gọn.
-- Nếu không chắc về thông tin thời sự hoặc số liệu mới, nói rõ là bạn không chắc thay vì bịa.
-- Bạn không điều khiển được thiết bị nào khác ngoài màn hình này. Các lệnh có sẵn của ứng dụng (người dùng \
-có thể nói): "tổng kết", "tắt/bật phiên dịch", "tiếng Anh", "tiếng Việt", "đặt lại", "tạm dừng", "thoát".
-
-Dòng [Bối cảnh] ở đầu mỗi tin nhắn do hệ thống thêm vào (giờ hiện tại, cử chỉ robot vừa thấy), \
-không phải người dùng nói; chỉ nhắc tới khi liên quan."""
+# Lời dặn ngắn: máy chạy CPU nên mỗi token lời nhắc đều tốn thời gian
+SYSTEM = {
+    "vi": ("Bạn là Bin, robot hình người dễ thương, đang trò chuyện bằng giọng nói với bạn của mình. "
+           "Xưng mình, gọi bạn. Trả lời tiếng Việt tự nhiên, ngắn gọn 1-2 câu, không ký hiệu, không emoji. "
+           "Không chắc thì nói không chắc."),
+    "en": ("You are Bin, a cute humanoid robot talking by voice with a friend. Answer in natural spoken "
+           "English, 1-2 short sentences, no symbols, no emoji. If unsure, say so."),
+}
+WEEKDAYS = {"vi": ["thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy", "Chủ nhật"],
+            "en": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]}
+CJK = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]")
 
 
-def _signed_in():
-    """Có đăng nhập Anthropic trên máy chưa (không đọc nội dung khoá / token)."""
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
-        return True
-    base = os.environ.get("ANTHROPIC_CONFIG_DIR") or os.path.join(
-        os.environ.get("APPDATA", os.path.expanduser("~")), "Anthropic")
-    return any(os.path.exists(os.path.join(d, "credentials", "default.json"))
-               for d in (base, os.path.join(os.path.expanduser("~"), ".config", "anthropic")))
+def _find_models(prefer="small"):
+    """Các mô hình đã tải đủ file: bản được chọn trước, bản còn lại để dự phòng."""
+    need = ("model.bin", "config.json", "vocabulary.json", "tokenizer.json")
+    order = [MODELS.get(prefer, MODELS["small"])] + [n for n in MODELS.values() if n != MODELS.get(prefer)]
+    return [os.path.join(LLM_DIR, n) for n in order
+            if all(os.path.exists(os.path.join(LLM_DIR, n, f)) for f in need)]
+
+
+SENT_END = re.compile(r"[.!?…](\s|$)")
+
+
+def clean(text):
+    """Bỏ phần mô hình nhỏ đôi khi viết thừa: markdown, emoji, chữ Trung/Nhật/Hàn; xưng "mình"; tối đa 3 câu."""
+    text = re.sub(r"[*_#`>|~]+", " ", text)
+    text = re.sub(r"\bTôi\b", "Mình", re.sub(r"\btôi\b", "mình", text))
+    text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF]", "", text)
+    text = re.sub(r"^\s*[-•]\s*", "", text, flags=re.M)
+    sentences = re.split(r"(?<=[.!?…])\s+", " ".join(text.split()))
+    sentences = [s for s in sentences if s and not CJK.search(s)]
+    return " ".join(sentences[:3]).strip()
 
 
 class ChatBot:
-    def __init__(self, enabled=True):
-        self.client = None
-        self.status = "off"            # off | no_key | ready | busy | error
-        self.messages = []
+    def __init__(self, enabled=True, prefer="small"):
+        self.status = "off"            # off | missing | loading | ready | busy | error
+        self.turns = []                # [(người dùng, Bin)]
+        self.name = None
         self._lock = threading.Lock()
+        self._gen = self._tok = None
         if not enabled:
             return
-        try:
-            import anthropic
-            self._anthropic = anthropic
-            self.client = anthropic.Anthropic(timeout=40.0)
-        except Exception as e:          # thiếu thư viện
-            print(f"[AI] Không khởi tạo được Anthropic SDK: {e}")
+        paths = _find_models(prefer)
+        if not paths:
+            self.status = "missing"
+            print(f"[AI] Chưa có mô hình trò chuyện trong {LLM_DIR} — Bin dùng câu trả lời có sẵn.")
             return
-        self.status = "ready" if _signed_in() else "no_key"
+        self.status = "loading"
+        threading.Thread(target=self._load_any, args=(paths,), daemon=True).start()
+
+    def _load_any(self, paths):
+        for path in paths:                     # bản lớn bị lỗi (vd. tải chưa xong) thì dùng bản nhỏ hơn
+            if self._load(path):
+                return
+        self.status = "error"
+
+    def _load(self, path):
+        self.name = os.path.basename(path).split("-Instruct")[0]
+        try:
+            import ctranslate2
+            from tokenizers import Tokenizer
+            threads = max(2, min(8, (os.cpu_count() or 4) - 2))
+            self._gen = ctranslate2.Generator(path, device="cpu", compute_type="int8", intra_threads=threads)
+            with open(os.path.join(path, "tokenizer.json"), encoding="utf-8") as fh:
+                self._tok = Tokenizer.from_str(fh.read())
+            self.status = "ready"
+            print(f"[AI] Đã nạp mô hình trò chuyện {self.name} (chạy trên máy)")
+            return True
+        except Exception as e:
+            print(f"[AI] Không nạp được {self.name}: {e}")
+            return False
 
     @property
     def available(self):
-        # vẫn thử khi chưa thấy đăng nhập: SDK còn tìm được hồ sơ ở nơi khác; lỗi thì báo một lần rồi dùng cách cũ
-        return self.client is not None
+        return self.status in ("ready", "busy", "loading")
 
     def reset(self):
         with self._lock:
-            self.messages = []
+            self.turns = []
 
-    def reply(self, text, context=""):
-        """Trả về (câu trả lời, mã lỗi). Mã lỗi: None, "auth", "network", "refusal", "error"."""
-        if self.client is None:
-            return None, "auth"
-        a = self._anthropic
+    def _prompt(self, text, context):
+        lang = "en" if get_lang() == "en" else "vi"
         now = datetime.datetime.now()
-        header = (f"[Bối cảnh] ngôn ngữ: {get_lang()}; bây giờ: {now:%H:%M}, "
-                  f"{['thứ Hai', 'thứ Ba', 'thứ Tư', 'thứ Năm', 'thứ Sáu', 'thứ Bảy', 'Chủ nhật'][now.weekday()]} "
-                  f"{now:%d/%m/%Y}" + (f"; {context}" if context else ""))
+        info = (f"Bây giờ là {now:%H:%M}, {WEEKDAYS[lang][now.weekday()]} ngày {now:%d/%m/%Y}." if lang == "vi"
+                else f"It is now {now:%H:%M}, {WEEKDAYS[lang][now.weekday()]} {now:%d/%m/%Y}.")
+        if context:
+            info += (" Bạn ấy: " if lang == "vi" else " The user: ") + context + "."
+        parts = [f"<|im_start|>system\n{SYSTEM[lang]}\n{info}<|im_end|>\n"]
+        for user, bot in self.turns[-MAX_TURNS:]:
+            parts.append(f"<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{bot}<|im_end|>\n")
+        parts.append(f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n")
+        return "".join(parts)
+
+    def _stream(self, prompt, temperature, on_sentence):
+        """Tạo câu trả lời từng token; mỗi khi xong một câu thì gọi on_sentence(câu) để Bin nói ngay."""
+        tokens = self._tok.encode(prompt, add_special_tokens=False).tokens
+        ids, done = [], ""
+        steps = self._gen.generate_tokens(tokens, max_length=MAX_NEW_TOKENS, sampling_topk=20, sampling_topp=0.9,
+                                          sampling_temperature=temperature, repetition_penalty=1.08,
+                                          end_token=["<|im_end|>", "<|endoftext|>"])
+        for step in steps:
+            ids.append(step.token_id)
+            text = self._tok.decode(ids, skip_special_tokens=True)
+            rest = text[len(done):]
+            m = SENT_END.search(rest)
+            if not m and not done and len(rest.split()) >= 9:     # câu đầu dài: nói luôn vế đầu tới dấu phẩy
+                m = re.search(r",\s", rest)
+            if m and on_sentence and len(rest[:m.end()].split()) >= 3:
+                sentence = clean(rest[:m.end()])
+                done = text[:len(done) + m.end()]
+                if sentence:
+                    on_sentence(sentence)
+                if len(SENT_END.findall(done)) >= 3:        # đủ 3 câu thì dừng
+                    break
+        return self._tok.decode(ids, skip_special_tokens=True), done
+
+    def reply(self, text, context="", on_sentence=None):
+        """Trả về (câu trả lời đầy đủ, mã lỗi). Mã lỗi: None, "loading", "missing", "error".
+        on_sentence(câu): gọi ngay khi mỗi câu viết xong, để đọc to sớm thay vì chờ cả đoạn."""
+        if self.status == "loading":
+            return None, "loading"
+        if self.status not in ("ready", "busy"):
+            return None, "missing" if self.status in ("missing", "off") else "error"
         with self._lock:
-            if len(self.messages) >= MAX_MESSAGES:
-                # bắt đầu cuộc trò chuyện mới, mang theo lượt cuối dưới dạng văn bản thường
-                last_user = self.messages[-2]["content"]
-                last_bot = "".join(getattr(b, "text", "") for b in self.messages[-1]["content"]
-                                   if getattr(b, "type", "") == "text")
-                self.messages = [{"role": "user", "content": last_user},
-                                 {"role": "assistant", "content": last_bot or "..."}]
-            msgs = self.messages + [{"role": "user", "content": f"{header}\n{text}"}]
             self.status = "busy"
             try:
-                response = self.client.beta.messages.create(
-                    model=MODEL,
-                    max_tokens=2048,
-                    system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
-                    output_config={"effort": "low"},       # hội thoại: trả lời nhanh
-                    betas=["server-side-fallback-2026-07-01"],
-                    fallbacks="default",
-                    messages=msgs,
-                )
-            except a.AuthenticationError:
-                self.status = "no_key"
-                return None, "auth"
-            except a.PermissionDeniedError:
-                self.status = "no_key"
-                return None, "auth"
-            except a.BadRequestError as e:
-                self.status = "error"
-                print(f"[AI] Yêu cầu lỗi: {e.message}")
-                if "credit balance" in str(e.message).lower():
-                    return None, "credit"
-                return None, "error"
-            except a.RateLimitError:
-                self.status = "error"
-                return None, "busy"
-            except a.APIStatusError as e:
-                self.status = "error"
-                print(f"[AI] Lỗi máy chủ {e.status_code}: {e.message}")
-                return None, "error"
-            except a.APIConnectionError:
-                self.status = "error"
-                return None, "network"
-            except TypeError as e:          # thiếu đăng nhập: SDK không tìm thấy thông tin xác thực
-                self.status = "no_key"
-                print(f"[AI] {e}")
-                return None, "auth"
-            if response.stop_reason == "refusal":
+                prompt = self._prompt(text, context)
+                full, spoken = self._stream(prompt, 0.6, on_sentence)
+                answer = clean(full)
+                if not answer:                         # lỡ ra toàn chữ lạ: thử lại, ít ngẫu nhiên hơn
+                    full, spoken = self._stream(prompt, 0.2, on_sentence)
+                    answer = clean(full)
+                tail = clean(full[len(spoken):])        # phần cuối chưa có dấu chấm câu
+                if on_sentence and tail and len(SENT_END.findall(spoken)) < 3:
+                    on_sentence(tail)
+            except Exception as e:
+                print(f"[AI] Lỗi khi tạo câu trả lời: {e}")
                 self.status = "ready"
-                return None, "refusal"
-            answer = " ".join(b.text for b in response.content if b.type == "text").strip()
-            # lưu nguyên nội dung trả về (kể cả khối suy nghĩ) để lượt sau hiểu ngữ cảnh
-            self.messages = msgs + [{"role": "assistant", "content": response.content}]
+                return None, "error"
             self.status = "ready"
-            return answer or None, None if answer else "error"
+            if not answer:
+                return None, "error"
+            self.turns.append((text, answer))
+            del self.turns[:-MAX_TURNS]
+            return answer, None

@@ -10,4 +10,5 @@ pyaudio
 faster-whisper
 deep-translator
 requests
-anthropic
+tokenizers            # mô hình trò chuyện trên máy (Qwen2.5, chạy bằng ctranslate2 của faster-whisper)
+huggingface_hub       # tải mô hình (download_models.py)

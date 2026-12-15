@@ -163,7 +163,7 @@ class Speaker:
                 self._handling = False
 
     def _speak(self, ts, text, kind, voice):
-        if kind != "priority" and time.time() - ts > 8:
+        if kind not in ("priority", "reply") and time.time() - ts > 8:
             return  # câu đã cũ, bỏ qua
         try:
             path = self._synth(text, voice)
@@ -217,6 +217,8 @@ class Listener:
         self.status = "s_off"
         self.last_heard = ""
         self._stop = None
+        self._audio = queue.Queue(maxsize=4)  # đoạn âm thanh chờ nhận dạng
+        self._worker = None
 
     @property
     def active(self):
@@ -228,13 +230,29 @@ class Listener:
         try:
             import speech_recognition as sr
             self._sr = sr
-            self.recognizer = sr.Recognizer()
-            self.recognizer.dynamic_energy_threshold = True
-            self.recognizer.pause_threshold = 0.7
-            mic = sr.Microphone()
-            with mic as source:
-                self.recognizer.adjust_for_ambient_noise(source, duration=0.8)
-            self._stop = self.recognizer.listen_in_background(mic, self._callback, phrase_time_limit=10)
+            r = self.recognizer = sr.Recognizer()
+            # Nghe trọn câu: chỉ coi là hết câu sau 1 giây im lặng (0,7 giây cắt đôi câu dài khi bạn ngập ngừng)
+            r.pause_threshold = 1.0
+            r.non_speaking_duration = 0.6           # giữ 0,6 giây trước tiếng nói -> không mất âm đầu câu
+            r.phrase_threshold = 0.25               # bỏ tiếng động ngắn (gõ phím, ho) dưới 0,25 giây
+            try:
+                mic = sr.Microphone(sample_rate=16000)  # 16 kHz: đúng tần số Google / Whisper dùng, gửi nhanh hơn
+                with mic as source:
+                    r.adjust_for_ambient_noise(source, duration=1.0)
+            except Exception:
+                mic = sr.Microphone()                   # micro không hỗ trợ 16 kHz: dùng tần số mặc định
+                with mic as source:
+                    r.adjust_for_ambient_noise(source, duration=1.0)
+            # Ngưỡng âm lượng tự thích nghi theo tiếng ồn nhưng không lên quá cao (giọng nhỏ vẫn nghe được)
+            r.dynamic_energy_threshold = True
+            r.dynamic_energy_ratio = 1.3
+            self._floor = max(120.0, min(r.energy_threshold, 300.0))
+            r.energy_threshold = self._floor * 1.2
+            print(f"[Micro] Ngưỡng âm lượng ban đầu: {r.energy_threshold:.0f}")
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._recognize_loop, daemon=True)
+                self._worker.start()
+            self._stop = r.listen_in_background(mic, self._callback, phrase_time_limit=12)
             self.status = "s_listening"
             return True
         except Exception as e:
@@ -249,8 +267,32 @@ class Listener:
         self.status = "s_off"
 
     def _callback(self, recognizer, audio):
+        """Chạy ở luồng nghe: chỉ xếp đoạn âm thanh vào hàng đợi rồi nghe tiếp ngay — việc nhận dạng
+        (gọi Google 1-2 giây) làm ở luồng khác, nên câu bạn nói trong lúc đó không bị mất."""
+        r = self.recognizer
+        if r.energy_threshold > self._floor * 3:      # ồn đột ngột làm ngưỡng tăng vọt: kéo về mức nghe được
+            r.energy_threshold = self._floor * 3
+        try:
+            self._audio.put_nowait((time.time(), audio))
+        except queue.Full:
+            print("[Micro] Đang bận nhận dạng, bỏ một đoạn cũ")
+            try:
+                self._audio.get_nowait()
+                self._audio.put_nowait((time.time(), audio))
+            except queue.Empty:
+                pass
+
+    def _recognize_loop(self):
+        while True:
+            end_time, audio = self._audio.get()
+            try:
+                self._process(self.recognizer, audio, end_time)
+            except Exception as e:
+                print(f"[Micro] Lỗi nhận dạng: {e}")
+
+    def _process(self, recognizer, audio, end_time):
         duration = len(audio.frame_data) / (audio.sample_rate * audio.sample_width)
-        captured_from = time.time() - duration - 0.3
+        captured_from = end_time - duration + 0.3        # bỏ qua phần im lặng đệm ở đầu đoạn
         if self.speaker.heard_recently(captured_from):
             print(f"[Micro] Bỏ qua đoạn {duration:.1f}s vì lúc đó Bin đang nói")
             return  # đoạn thu có lẫn giọng của trợ lý
@@ -307,12 +349,24 @@ class Listener:
             print("[Micro] Không nhận ra câu nào")
 
     def _google(self, recognizer, audio):
+        """Nhận dạng bằng Google, lấy nhiều phương án: nếu phương án đầu không phải lệnh mà một phương án
+        khác là lệnh (vd. "thời tiết" bị nghe thành "thời tiếc"), chọn phương án là lệnh."""
         try:
-            text = recognizer.recognize_google(audio, language=lang_info()["stt"])
+            res = recognizer.recognize_google(audio, language=lang_info()["stt"], show_all=True)
         except self._sr.UnknownValueError:
             return None
         except self._sr.RequestError:
             self.status = "s_offline"
             return None
         self.status = "s_listening"
-        return text
+        alts = [a.get("transcript", "").strip() for a in (res or {}).get("alternative", [])] \
+            if isinstance(res, dict) else []
+        alts = [a for a in alts if a]
+        if not alts:
+            return None
+        if parse(alts[0])[0] is None:
+            for alt in alts[1:5]:
+                if parse(alt)[0] is not None:
+                    print(f"[Micro] Chọn phương án '{alt}' thay cho '{alts[0]}'")
+                    return alt
+        return alts[0]
